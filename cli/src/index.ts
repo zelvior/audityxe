@@ -2,7 +2,7 @@ import { runAudit, AuditOptions } from "./engine/analyze";
 import type { AuditResult, AuditModule } from "./engine/types";
 import { appendHistoryEntry, readHistoryForUrl, readAllTrackedUrls, getHistoryFilePath, HistoryEntry } from "./history";
 
-const VERSION = "1.2.1";
+const VERSION = "1.3.1";
 
 const HELP = `
 audityxe — free, unlimited, local-first website audit
@@ -14,6 +14,10 @@ USAGE
 OPTIONS
   --deep                 Run the deep crawl (up to 25 pages, 3 hops) instead
                           of the default fast crawl (homepage sample only).
+  --max                  Run the max crawl (up to 50 pages, 5 hops).
+  --ultra                Run the ultra crawl (up to 100 pages, 8 hops,
+                          16 concurrent, 3 retries) — pushes past normal
+                          auditing limits.
   --compare <url>        Also audit a second URL and print a head-to-head
                           comparison (category-by-category and overall).
   --psi-key <key>        Your own free Google PageSpeed Insights API key —
@@ -58,6 +62,8 @@ https://github.com/zelvior/audityxe/blob/main/LICENSE.md
 interface ParsedArgs {
   url?: string;
   deep: boolean;
+  max: boolean;
+  ultra: boolean;
   compareUrl?: string;
   psiKey?: string;
   minScore?: number;
@@ -69,7 +75,7 @@ interface ParsedArgs {
 }
 
 function parseArgs(argv: string[]): ParsedArgs {
-  const args: ParsedArgs = { deep: false, track: false, json: false, color: true, help: false, version: false };
+  const args: ParsedArgs = { deep: false, max: false, ultra: false, track: false, json: false, color: true, help: false, version: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     switch (a) {
@@ -83,6 +89,12 @@ function parseArgs(argv: string[]): ParsedArgs {
         break;
       case "--deep":
         args.deep = true;
+        break;
+      case "--max":
+        args.max = true;
+        break;
+      case "--ultra":
+        args.ultra = true;
         break;
       case "--track":
         args.track = true;
@@ -280,7 +292,7 @@ export async function main(argv: string[]): Promise<void> {
   }
 
   const options: AuditOptions = {
-    crawlMode: args.deep ? "deep" : "fast",
+    crawlMode: args.ultra ? "ultra" : args.max ? "max" : args.deep ? "deep" : "fast",
     includePageSpeed: !!args.psiKey,
     psiByokKey: args.psiKey || null,
     // The CLI doesn't (yet) support the AI-generated promo copy/banner
