@@ -18,7 +18,34 @@
 #  only, on purpose.
 # =============================================================================
 
-FIREBASE_PROJECT_ID=your-project-id
-GOOGLE_CLIENT_EMAIL=your-service-account@your-project.iam.gserviceaccount.com
-GOOGLE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\nMII...\n-----END PRIVATE KEY-----\n"
-CLEANUP_SHARED_SECRET=replace-with-a-long-random-string
+FIREBASE_PROJECT_ID=audityxe
+GOOGLE_CLIENT_EMAIL=firebase-adminsdk-fbsvc@audityxe.iam.gserviceaccount.com
+GOOGLE_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----
+MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQDrfKfI89uYQVIr
+iZktCBSASbMDiDHlftI3/mcrrzOSuSdpoCFrdqDNjOnp0PtUZuHP7EPioDsBuojq
+tO5/kbysOTIbnl8kNDz4rBGLDtj2Sd+2EkdNXWgcekTZzK9sMQzr9XCOA5RcUlnu
+u8mX1GTQO7OlI6j7QlcjUXXKbrd2SoD01XODwxeeW1vhlkBuBJFks+3TdAtnUV2Q
+vwIZ76YWUJ+6IrG39L8IxcaZjobULD/HhiwGmCUiZwDRJApx2ahPJwNTGsAOODMU
+4Oj+pFaEaYuV2ykQ0J+s3fcGNxNorHpTv6pXZGny8CxjCSKoFL9BP0mLV0b9HVVl
+ZlKDAZLPAgMBAAECggEAJc+nNToKqYDbi8gVQ0jH2e17g/arZFkfsgP0VuxT0JxQ
+OsKOey3aFgcpS/TVVjEK0xLxt4LY1qc38s/Id81TySeJ5ytfxXVp0Nf4HSbuKWWl
+ORvoPQDhhakQQxR9mlap531KbFMg0E4cyJt4fBuLcHAVoU9/g5CcYzxiOHXcmW6A
+NiggzMWvlL0ayxmT+y9osiWQvgWmxf92/Tsz9NUtV5YDETFrOzbJGz1xTo+t9Sx8
+1baHHrGputhWwfJZZ3/25BY8FFJ7wliJ4QGG1y4sIWOKCcjX44hQxkl1MmB72HuR
+aqYCnTP0OINsZjlGnf+b38alJX7ae3mp130gfrdQWQKBgQD7CCufiulu3rML9GM+
+sApPnbQePKYgfOyVwOEyo75e5KXa8t6h6FhC+4Tq5uYvKhn0sdh7/D1k9egvX2wD
+nNLRd1sPiztWuGvVLuc++6bcpsoLgViaPmeceGm87JnUpPHMJkxGT6Iofm3YwBZn
+hkuwgaaIkcxkGbtlmNE587ZhRQKBgQDwJbpSvvaA0Q80jY7j8kwAM2Wf9y5VSOBj
+wntHXzMZMjfN+CDZbFqfLifDWIYgB9HGsEvYimVxzVLql5HyAuZT9Xkvfdqwno4b
+WVPA0FbyFFHWBZmaqQxXSn09oa/HBk3RCKgs5g0aAjO55O7E+l57MRjRBxGWzr/I
+/im2ymojAwKBgQCA17e0IlMfgZP6LcwGb8pLBNFet5g4koXHcwDiweJCyC5MS11z
+UlKCxp95BVvdl0lNKz7GnDdSq1gpgFtrG0GlGxKUzsx8/RjziShNTlJdbAnFj/TO
+7fq196OlwPZPiv1D3+BEMjkzeXidyDF3nxkYFeNIszRpqD9jrOSuTuUr1QKBgFj9
+wiQzu+lUj4vsAU2bVmqkoT48PSFBllWhlkmGj8sAfwmGr7Win5ppYjbTsTBhdW1p
+m1GtR5Z6fgWNEXpbdLscNkJRIx9cQlEEMzM6gV3IBeOHw7o6duZKJksWhar9PQz/
+ZkLtJWHD+yMiIRFBro18TjP3qJ74Er4K4a5pKBe9AoGBAINKWhxsSftsZxhCtyQ1
+AHCfVAufxv1Hj7cgU31+LsibcfCz0rr9skifoRjcJxqACZ2oOLFUUwnLE0AET4Ds
+TPxh2D9QDVnvXVRjRoh/h5REyJxvyx3k115i33V2hOP+t/erzkAeuZQNNB1IQp1o
++ujDcHxaAhto+7uBAx3t4ol0
+-----END PRIVATE KEY-----
+CLEANUP_SHARED_SECRET=7f9b8c2d1e0a4f5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b
