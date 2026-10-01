@@ -28,9 +28,9 @@ function RegisterForm() {
     if (authError) setError(authError);
   }, [authError]);
 
-  if (user) {
-    router.replace(redirectTo);
-  }
+  useEffect(() => {
+    if (user) router.replace(redirectTo);
+  }, [user, redirectTo, router]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -42,7 +42,6 @@ function RegisterForm() {
     setBusy(true);
     try {
       await signUpWithEmail(name, email, password);
-      router.replace(redirectTo);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong.");
     } finally {
@@ -56,7 +55,6 @@ function RegisterForm() {
     try {
       if (provider === "google") await signInWithGoogle();
       else await signInWithGithub();
-      router.replace(redirectTo);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Something went wrong.");
     } finally {
