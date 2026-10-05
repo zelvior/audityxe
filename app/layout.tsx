@@ -8,7 +8,7 @@ import AnnouncementBanner from "@/components/AnnouncementBanner";
 import PushGate from "@/components/PushGate";
 import DeviceGuard from "@/components/DeviceGuard";
 
-const SITE_URL = "https://audityxe.vercel.app";
+const SITE_URL = "https://audityxe.xyz";
 const SITE_NAME = "Audityxe";
 const SITE_TAGLINE = "Build better. Launch faster.";
 const SITE_TITLE = "Audityxe: Free Website Audit & Fix Report";
@@ -143,6 +143,8 @@ const jsonLd = {
       },
       sameAs: [
         "https://github.com/zelvior",
+        "https://github.com/zelvior/audityxe",
+        "https://www.npmjs.com/package/audityxe-cli",
         "https://orcid.org/0009-0009-2376-367X",
         "https://youtube.com/@zelviorhere",
         "https://linktr.ee/zelvior",
@@ -190,7 +192,13 @@ const jsonLd = {
         "Website UX and conversion (CRO) audit",
         "Evidence-based fixes with real code snippets",
         "Shareable Audityxe Verified badge with live re-audit",
+        "Free command-line tool (audityxe-cli) with a CI score gate",
+        "GitHub Action with pull-request comments",
+        "REST API with an OpenAPI 3 specification",
+        "AI search readiness checks (llms.txt, AI-crawler access, FAQ schema)",
       ],
+      softwareHelp: { "@type": "CreativeWork", url: `${SITE_URL}/docs` },
+      sameAs: ["https://github.com/zelvior/audityxe", "https://www.npmjs.com/package/audityxe-cli"],
     },
   ],
 };

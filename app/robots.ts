@@ -33,13 +33,21 @@ export default function robots(): MetadataRoute.Robots {
     "Applebot-Extended",
   ];
 
+  // A crawler obeys only the single most specific group matching its
+  // user-agent and ignores "*" entirely — so the disallows must be
+  // repeated inside every named group, not just the wildcard one.
+  // /api/badge/ stays allowed (longest match wins) so badge images
+  // embedded elsewhere remain fetchable.
+  const allow = ["/", "/api/badge/"];
+  const disallow = ["/api/", "/admin/", "/account", "/payment"];
+
   return {
     rules: [
-      { userAgent: "*", allow: "/" },
-      ...aiAndSearchAgents.map((userAgent) => ({ userAgent, allow: "/" })),
+      { userAgent: "*", allow, disallow },
+      ...aiAndSearchAgents.map((userAgent) => ({ userAgent, allow, disallow })),
     ],
-    sitemap: "https://audityxe.vercel.app/sitemap.xml",
-    host: "https://audityxe.vercel.app",
+    sitemap: "https://audityxe.xyz/sitemap.xml",
+    host: "https://audityxe.xyz",
   };
 }
 

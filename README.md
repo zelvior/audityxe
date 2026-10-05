@@ -8,14 +8,15 @@ Instant, evidence-based website audits — every score backed by a real, live ch
 [![CI](https://github.com/zelvior/audityxe/actions/workflows/ci.yml/badge.svg)](https://github.com/zelvior/audityxe/actions/workflows/ci.yml)
 [![npm version](https://img.shields.io/npm/v/audityxe-cli.svg)](https://www.npmjs.com/package/audityxe-cli)
 [![npm downloads](https://img.shields.io/npm/dm/audityxe-cli.svg)](https://www.npmjs.com/package/audityxe-cli)
-[![License](https://img.shields.io/badge/license-see%20LICENSE.md-blue.svg)](./LICENSE.md)
+[![License](https://img.shields.io/badge/ACOL-1.0-blue.svg)](./LICENSE.md)
 
-[Live app](https://audityxe.vercel.app) · [Methodology](https://audityxe.vercel.app/methodology) · [Sample report](https://audityxe.vercel.app/sample-report) · [Changelog](https://audityxe.vercel.app/changelog)
+[Live app](https://audityxe.xyz) · [Methodology](https://audityxe.xyz/methodology) · [Sample report](https://audityxe.xyz/sample-report) · [Changelog](https://audityxe.xyz/changelog)
 
 <p>
 <a href="https://viberank.dev/apps/Audityxe" target="_blank" rel="noopener noreferrer"><img src="https://viberank.dev/badge?app=Audityxe&theme=dark" alt="Audityxe on VibeRank" /></a>
 <a href="https://programmerneeds.com/tools/audityxe-a2486b?utm_source=maker-site&utm_medium=badge&utm_campaign=audityxe-a2486b" target="_blank" rel="noopener"><img src="https://programmerneeds.com/api/badge/audityxe-a2486b?v=9" alt="Find Audityxe on ProgrammerNeeds" width="220" height="54" /></a>
 <a href="https://www.producthunt.com/products/audityxe?embed=true&utm_source=badge-featured&utm_medium=badge&utm_campaign=badge-audityxe" target="_blank" rel="noopener noreferrer"><img alt="Audityxe - Build better. Launch faster. | Product Hunt" width="250" height="54" src="https://api.producthunt.com/widgets/embed-image/v1/featured.svg?post_id=1256500&theme=neutral&t=1789932465351" /></a>
+<a href="https://websitelaunches.com/site/audityxe.xyz" target="_blank" rel="noopener"><img src="https://websitelaunches.com/badge/audityxe.xyz.svg?theme=dark" alt="Established online - Public launch record" width="255" height="55" /></a>
 <a href="https://kittylaunch.com/p/audityxe?utm_source=badge" target="_blank" rel="noopener">
   <img src="https://kittylaunch.com/api/public/badges/launch_badge.svg?style=pill&theme=dark" width="296" alt="Audityxe — Verified by KittyLaunch" data-kittylaunch-badge="1" />
 </a>
@@ -389,7 +390,7 @@ action resolves immediately, no setup needed on your end beyond adding the step 
 ### REST API
 
 The hosted `/api/audit` endpoint is documented as an OpenAPI 3.0 spec at
-[`openapi.yaml`](./openapi.yaml) (view it rendered at [`/api-docs`](https://audityxe.vercel.app/api-docs)).
+[`openapi.yaml`](./openapi.yaml) (view it rendered at [`/api-docs`](https://audityxe.xyz/api-docs)).
 It's subject to the same per-plan daily limits as the website itself (see
 [Plans and limits](#plans-and-limits)) — for unlimited use, the CLI above is the right tool, since it
 runs the engine locally instead of calling this hosted endpoint.
@@ -410,7 +411,7 @@ free/open tier for scripted callers. Keys:
 Usage:
 
 ```bash
-curl -X POST https://audityxe.vercel.app/api/audit \
+curl -X POST https://audityxe.xyz/api/audit \
   -H "x-api-key: atx_live_..." \
   -H "Content-Type: application/json" \
   -d '{"url": "https://example.com"}'
@@ -419,12 +420,12 @@ curl -X POST https://audityxe.vercel.app/api/audit \
 ### VS Code extension
 
 [`vscode-extension/`](./vscode-extension) — run an audit from the Command Palette, results in an
-output panel. Also a thin wrapper around the CLI. A pre-built `.vsix` ships in the repo
-([`vscode-extension/audityxe-1.2.1.vsix`](./vscode-extension/audityxe-1.2.1.vsix)) — install it
-locally right now with `code --install-extension vscode-extension/audityxe-1.2.1.vsix`, no build
-step needed. Not yet published to the Marketplace itself — see
-[`vscode-extension/README.md`](./vscode-extension/README.md) for the exact publish steps (needs
-your own Marketplace publisher account, which this repo can't create on your behalf).
+output panel. Also a thin wrapper around the CLI. Install it from the VS Code Marketplace
+(search **Audityxe**, or `code --install-extension zelvior.audityxe`). A pre-built `.vsix`
+([`vscode-extension/audityxe-1.3.1.vsix`](./vscode-extension/audityxe-1.3.1.vsix)) also ships in
+the repo for offline installs: `code --install-extension vscode-extension/audityxe-1.3.1.vsix`.
+See [`vscode-extension/README.md`](./vscode-extension/README.md) for requirements and
+troubleshooting.
 
 ### Pre-commit / pre-deploy gate
 
@@ -539,6 +540,31 @@ Summary:
 | `AUDITYXE_KILL_SWITCH` / `*_MESSAGE` | ➖ | Emergency maintenance mode without redeploying code |
 | `AUDITYXE_HOTFIX_MESSAGE` | ➖ | Zero-deploy dismissible banner (e.g. "Audits are running slow — we're on it") — served via `/api/announcement`, overrides the DB-driven announcement while set |
 
+## Custom Firebase email-action page (password reset, verify email)
+
+Audityxe handles Firebase Auth email links on its own domain and design instead of the default
+`<project>.firebaseapp.com/__/auth/action` page. The handler lives at
+[`app/auth/action/page.tsx`](./app/auth/action/page.tsx) and supports `resetPassword`,
+`verifyEmail`, `recoverEmail`, `verifyAndChangeEmail` and `revertSecondFactorAddition`. The password-reset form enforces the
+same password policy as sign-up (`lib/password-policy.ts`), which also closes the gap where
+Firebase's hosted reset page accepted any password.
+
+To turn it on, in the Firebase Console go to **Authentication → Templates**, open any template
+(password reset, email verification, email change), click **Customize action URL**, and set:
+
+```
+https://audityxe.xyz/__/auth/action
+```
+
+Email templates, sender-domain/spam setup and the action-URL troubleshooting steps are in
+[`firebase/email-templates/README.md`](./firebase/email-templates/README.md).
+
+Firebase then sends links like
+`https://audityxe.xyz/__/auth/action?mode=resetPassword&oobCode=…&apiKey=…&lang=en`. The page lives at `/auth/action` and is also served at Firebase's own `/__/auth/action` path (a rewrite in `next.config.js`), so either works. The domain must
+also be listed under **Authentication → Settings → Authorized domains**. Links are single-use and
+expire, and a `continueUrl` is only followed
+when it points back at this site.
+
 ## PageSpeed Insights (Lighthouse) setup
 
 The Lighthouse module needs a Google API key. It's free, no billing required.
@@ -620,7 +646,7 @@ That detailed diagnosis is deliberately **operator-only**: `createInvoice`'s tra
 > ⚠️ **Verify before going live.** Payment integrations must be tested against your own account.
 > Run a small real payment end-to-end and confirm the plan is credited before accepting real money.
 
-See the [Refund Policy](https://audityxe.vercel.app/refund-policy) for refund handling, including
+See the [Refund Policy](https://audityxe.xyz/refund-policy) for refund handling, including
 why crypto refunds are sent as new transactions.
 
 ## Redeem codes
@@ -635,7 +661,7 @@ fully supported. The old `/admin/discount-codes` URL 301-redirects to the new on
 
 ## Showcase
 
-[`/showcase`](https://audityxe.vercel.app/showcase) — a public wall of real sites using the
+[`/showcase`](https://audityxe.xyz/showcase) — a public wall of real sites using the
 Audityxe badge, and a genuine backlink source (see [SEO & discoverability](#seo--discoverability)).
 Deliberately **ownership-verified, not a dump of every badge ever requested**: anyone can request a
 badge for any domain without proving they own it (see [Exports](#exports)), so listing every domain
@@ -709,416 +735,106 @@ there.
 ## Project structure
 
 ```
-Directory structure:
-└── zelvior-audityxe/
-    ├── README.md
-    ├── action.yml
-    ├── CHANGELOG.md
-    ├── CODE_OF_CONDUCT.md
-    ├── CONTRIBUTING.md
-    ├── firestore.rules
-    ├── LICENSE.md
-    ├── middleware.ts
-    ├── next-env.d.ts
-    ├── next.config.js
-    ├── openapi.yaml
-    ├── package.json
-    ├── postcss.config.js
-    ├── SECURITY.md
-    ├── tailwind.config.ts
-    ├── tsconfig.json
-    ├── tsconfig.strict.tsbuildinfo
-    ├── tsconfig.tsbuildinfo
-    ├── vercel.json
-    ├── .env.example
-    ├── .eslintrc.json
-    ├── app/
-    │   ├── error.tsx
-    │   ├── global-error.tsx
-    │   ├── globals.css
-    │   ├── layout.tsx
-    │   ├── loading.tsx
-    │   ├── not-found.tsx
-    │   ├── page.tsx
-    │   ├── robots.ts
-    │   ├── sitemap.ts
-    │   ├── about/
-    │   │   └── page.tsx
-    │   ├── acceptable-use/
-    │   │   └── page.tsx
-    │   ├── account/
-    │   │   ├── layout.tsx
-    │   │   └── page.tsx
-    │   ├── admin/
-    │   │   ├── layout.tsx
-    │   │   ├── page.tsx
-    │   │   ├── abuse/
-    │   │   │   ├── layout.tsx
-    │   │   │   └── page.tsx
-    │   │   ├── activity/
-    │   │   │   ├── layout.tsx
-    │   │   │   └── page.tsx
-    │   │   ├── announcement/
-    │   │   │   ├── layout.tsx
-    │   │   │   └── page.tsx
-    │   │   ├── dashboard/
-    │   │   │   ├── layout.tsx
-    │   │   │   └── page.tsx
-    │   │   ├── redeem-codes/
-    │   │   │   ├── layout.tsx
-    │   │   │   └── page.tsx
-    │   │   └── users/
-    │   │       ├── layout.tsx
-    │   │       └── page.tsx
-    │   ├── api/
-    │   │   ├── account/
-    │   │   │   ├── route.ts
-    │   │   │   ├── delete/
-    │   │   │   │   └── route.ts
-    │   │   │   └── redeem-code/
-    │   │   │       └── route.ts
-    │   │   ├── admin/
-    │   │   │   ├── abuse/
-    │   │   │   │   └── route.ts
-    │   │   │   ├── activity/
-    │   │   │   │   └── route.ts
-    │   │   │   ├── announcement/
-    │   │   │   │   └── route.ts
-    │   │   │   ├── api-keys/
-    │   │   │   │   ├── route.ts
-    │   │   │   │   └── [id]/
-    │   │   │   │       └── route.ts
-    │   │   │   ├── audits/
-    │   │   │   │   ├── route.ts
-    │   │   │   │   └── [id]/
-    │   │   │   │       └── route.ts
-    │   │   │   ├── redeem-codes/
-    │   │   │   │   ├── route.ts
-    │   │   │   │   ├── [code]/
-    │   │   │   │   │   └── route.ts
-    │   │   │   │   └── batch/
-    │   │   │   │       └── route.ts
-    │   │   │   ├── search/
-    │   │   │   │   └── route.ts
-    │   │   │   ├── stats/
-    │   │   │   │   └── route.ts
-    │   │   │   └── users/
-    │   │   │       ├── route.ts
-    │   │   │       └── [uid]/
-    │   │   │           └── route.ts
-    │   │   ├── announcement/
-    │   │   │   └── route.ts
-    │   │   ├── audit/
-    │   │   │   ├── route.ts
-    │   │   │   ├── bulk/
-    │   │   │   │   └── route.ts
-    │   │   │   ├── start/
-    │   │   │   │   └── route.ts
-    │   │   │   └── status/
-    │   │   │       └── [jobId]/
-    │   │   │           └── route.ts
-    │   │   ├── badge/
-    │   │   │   ├── [domain]/
-    │   │   │   │   └── route.ts
-    │   │   │   ├── mdn/
-    │   │   │   │   └── route.ts
-    │   │   │   └── qualys/
-    │   │   │       └── route.ts
-    │   │   ├── banner-bg/
-    │   │   │   └── route.ts
-    │   │   ├── cron/
-    │   │   │   ├── abuse-cleanup/
-    │   │   │   │   └── route.ts
-    │   │   │   ├── cleanup-jobs/
-    │   │   │   │   └── route.ts
-    │   │   │   ├── cleanup-unverified/
-    │   │   │   │   └── route.ts
-    │   │   │   └── security-badges/
-    │   │   │       └── route.ts
-    │   │   ├── device/
-    │   │   │   └── register/
-    │   │   │       └── route.ts
-    │   │   ├── payments/
-    │   │   │   └── nowpayments/
-    │   │   │       ├── create/
-    │   │   │       │   └── route.ts
-    │   │   │       ├── ipn/
-    │   │   │       │   └── route.ts
-    │   │   │       ├── status/
-    │   │   │       │   └── route.ts
-    │   │   │       └── subscribe/
-    │   │   │           └── route.ts
-    │   │   ├── push/
-    │   │   │   └── subscribe/
-    │   │   │       └── route.ts
-    │   │   ├── settings/
-    │   │   │   └── route.ts
-    │   │   └── showcase/
-    │   │       └── route.ts
-    │   ├── api-docs/
-    │   │   └── page.tsx
-    │   ├── audit-verification/
-    │   │   └── page.tsx
-    │   ├── badge/
-    │   │   ├── layout.tsx
-    │   │   └── page.tsx
-    │   ├── bulk/
-    │   │   ├── layout.tsx
-    │   │   └── page.tsx
-    │   ├── changelog/
-    │   │   ├── page.tsx
-    │   │   └── rss.xml/
-    │   │       └── route.ts
-    │   ├── contact/
-    │   │   ├── layout.tsx
-    │   │   └── page.tsx
-    │   ├── cookies/
-    │   │   └── page.tsx
-    │   ├── crash-reports/
-    │   │   └── page.tsx
-    │   ├── credits/
-    │   │   └── page.tsx
-    │   ├── disclaimer/
-    │   │   └── page.tsx
-    │   ├── donate/
-    │   │   └── page.tsx
-    │   ├── dpa/
-    │   │   └── page.tsx
-    │   ├── faq/
-    │   │   └── page.tsx
-    │   ├── forgot-password/
-    │   │   ├── layout.tsx
-    │   │   └── page.tsx
-    │   ├── guide/
-    │   │   └── page.tsx
-    │   ├── license/
-    │   │   └── page.tsx
-    │   ├── login/
-    │   │   ├── layout.tsx
-    │   │   └── page.tsx
-    │   ├── maintenance/
-    │   │   └── page.tsx
-    │   ├── methodology/
-    │   │   └── page.tsx
-    │   ├── offline/
-    │   │   └── page.tsx
-    │   ├── onboarding/
-    │   │   ├── features/
-    │   │   │   └── page.tsx
-    │   │   ├── get-started/
-    │   │   │   └── page.tsx
-    │   │   ├── notifications/
-    │   │   │   ├── NotificationsStep.tsx
-    │   │   │   └── page.tsx
-    │   │   └── welcome/
-    │   │       └── page.tsx
-    │   ├── payment/
-    │   │   └── status/
-    │   │       └── page.tsx
-    │   ├── pricing/
-    │   │   ├── layout.tsx
-    │   │   └── page.tsx
-    │   ├── privacy/
-    │   │   └── page.tsx
-    │   ├── refund-policy/
-    │   │   └── page.tsx
-    │   ├── register/
-    │   │   ├── layout.tsx
-    │   │   └── page.tsx
-    │   ├── roadmap/
-    │   │   └── page.tsx
-    │   ├── sample-report/
-    │   │   └── page.tsx
-    │   ├── settings/
-    │   │   ├── layout.tsx
-    │   │   └── page.tsx
-    │   ├── showcase/
-    │   │   ├── layout.tsx
-    │   │   └── page.tsx
-    │   ├── status/
-    │   │   └── page.tsx
-    │   ├── terms/
-    │   │   └── page.tsx
-    │   ├── third-party-services/
-    │   │   └── page.tsx
-    │   ├── trust-center/
-    │   │   └── page.tsx
-    │   └── verify-email/
-    │       ├── layout.tsx
-    │       └── page.tsx
-    ├── cli/
-    │   ├── README.md
-    │   ├── CHANGELOG.md
-    │   ├── package.json
-    │   ├── tsconfig.json
-    │   ├── examples/
-    │   │   └── pre-commit-audit-gate.sh
-    │   └── src/
-    │       ├── history.ts
-    │       ├── index.ts
-    │       └── engine/
-    │           ├── ai.ts
-    │           ├── analyze.ts
-    │           ├── audit-modules.ts
-    │           ├── crux.ts
-    │           ├── deep-signals.ts
-    │           ├── dns-email-auth.ts
-    │           ├── dns-security.ts
-    │           ├── legal-pages.ts
-    │           ├── network-checks.ts
-    │           ├── pagespeed.ts
-    │           ├── site-context.ts
-    │           ├── site-crawl-deep.ts
-    │           ├── site-crawl-max.ts
-    │           ├── site-crawl.ts
-    │           ├── tls-check.ts
-    │           ├── types.ts
-    │           └── url-safety.ts
-    ├── cloudflare-worker/
-    │   ├── README.md
-    │   ├── package.json
-    │   ├── tsconfig.json
-    │   ├── wrangler.toml
-    │   ├── .dev.vars.example
-    │   └── src/
-    │       ├── firestore.ts
-    │       ├── google-auth.ts
-    │       ├── identity-toolkit.ts
-    │       └── index.ts
-    ├── components/
-    │   ├── AnnouncementBanner.tsx
-    │   ├── AuditActionBar.tsx
-    │   ├── AuditModules.tsx
-    │   ├── AuthSidePanel.tsx
-    │   ├── BannerCanvas.tsx
-    │   ├── CompetitorBattle.tsx
-    │   ├── CruxFieldData.tsx
-    │   ├── DeviceGuard.tsx
-    │   ├── DiffFixes.tsx
-    │   ├── FeaturedOn.tsx
-    │   ├── Footer.tsx
-    │   ├── Header.tsx
-    │   ├── Hero.tsx
-    │   ├── HomepageSeoContent.tsx
-    │   ├── HoverRevealButton.tsx
-    │   ├── IsometricLoader.tsx
-    │   ├── LegalLayout.tsx
-    │   ├── LiveScanPreview.tsx
-    │   ├── Logo.tsx
-    │   ├── ModerationGuard.tsx
-    │   ├── NotFoundGame.tsx
-    │   ├── NotificationEnabler.tsx
-    │   ├── NotifyMeButton.tsx
-    │   ├── OAuthButtons.tsx
-    │   ├── OfflineGame.tsx
-    │   ├── Onboarding.tsx
-    │   ├── PasswordInput.tsx
-    │   ├── PerformanceMetrics.tsx
-    │   ├── PromoKit.tsx
-    │   ├── PushGate.tsx
-    │   ├── RenderProof.tsx
-    │   ├── SampleReportView.tsx
-    │   ├── ScanProgress.tsx
-    │   ├── ScoreCard.tsx
-    │   ├── TrustBadges.tsx
-    │   ├── TrustSection.tsx
-    │   ├── VectorMetricsVisualizer.tsx
-    │   └── VerifyEmailBanner.tsx
-    ├── context/
-    │   └── AuthContext.tsx
-    ├── lib/
-    │   ├── admin-email.ts
-    │   ├── admin-log.ts
-    │   ├── admin.ts
-    │   ├── ai.ts
-    │   ├── analyze.ts
-    │   ├── announcement.ts
-    │   ├── api-keys.ts
-    │   ├── audit-defender-data.ts
-    │   ├── audit-jobs.ts
-    │   ├── audit-log.ts
-    │   ├── audit-modes.ts
-    │   ├── audit-modules.ts
-    │   ├── audit-request.ts
-    │   ├── auth-server.ts
-    │   ├── badge-store.ts
-    │   ├── bloom-filter.ts
-    │   ├── breadcrumb.ts
-    │   ├── changelog-data.ts
-    │   ├── constants.ts
-    │   ├── counters.ts
-    │   ├── crux.ts
-    │   ├── crypto.ts
-    │   ├── currency.ts
-    │   ├── deep-signals.ts
-    │   ├── device-client.ts
-    │   ├── discount-codes.ts
-    │   ├── dns-email-auth.ts
-    │   ├── dns-security.ts
-    │   ├── export-payload.ts
-    │   ├── fetch-json.ts
-    │   ├── gemini.ts
-    │   ├── ip.ts
-    │   ├── legal-pages.ts
-    │   ├── network-checks.ts
-    │   ├── nowpayments.ts
-    │   ├── ops.ts
-    │   ├── pagespeed.ts
-    │   ├── pdf-export.ts
-    │   ├── plans.ts
-    │   ├── push-client.ts
-    │   ├── push.ts
-    │   ├── rate-limit.ts
-    │   ├── security-badge-svg.ts
-    │   ├── security-badges.ts
-    │   ├── security.ts
-    │   ├── seo.ts
-    │   ├── showcase.ts
-    │   ├── site-context.ts
-    │   ├── site-crawl-deep.ts
-    │   ├── site-crawl-max.ts
-    │   ├── site-crawl.ts
-    │   ├── tls-check.ts
-    │   ├── types.ts
-    │   ├── url-safety.ts
-    │   ├── user-moderation.ts
-    │   ├── user-settings.ts
-    │   ├── abuse/
-    │   │   ├── core.ts
-    │   │   ├── enforce.ts
-    │   │   ├── graph.ts
-    │   │   ├── risk.ts
-    │   │   └── store.ts
-    │   └── firebase/
-    │       ├── admin.ts
-    │       └── client.ts
-    ├── public/
-    │   ├── google08dd6d11c7637a2e.html
-    │   ├── hero-background.webp
-    │   ├── humans.txt
-    │   ├── llms-full.txt
-    │   ├── llms.txt
-    │   ├── manifest.webmanifest
-    │   ├── openapi.yaml
-    │   ├── security.txt
-    │   ├── sw.js
-    │   └── .well-known/
-    │       └── security.txt
-    ├── scripts/
-    │   └── test-abuse.ts
-    ├── vscode-extension/
-    │   ├── README.md
-    │   ├── audityxe-1.3.1.vsix
-    │   ├── CHANGELOG.md
-    │   ├── LICENSE.md
-    │   ├── package.json
-    │   ├── tsconfig.json
-    │   ├── .vscodeignore
-    │   └── src/
-    │       └── extension.ts
-    └── .github/
-        └── workflows/
-            └── ci.yml
+audityxe/
+├── README.md
+├── firestore.rules
+├── LICENSE.md
+├── middleware.ts
+├── next-env.d.ts
+├── next.config.js
+├── package.json
+├── postcss.config.js
+├── tailwind.config.ts
+├── tsconfig.json
+├── vercel.json
+├── .env.example
+├── .eslintrc.json
+├── app/
+│   ├── error.tsx / global-error.tsx / loading.tsx / not-found.tsx
+│   ├── layout.tsx, page.tsx, globals.css
+│   ├── robots.ts, sitemap.ts
+│   ├── about/  acceptable-use/  account/  admin/
+│   │   ├── activity/  announcement/  dashboard/  redeem-codes/  users/
+│   ├── api/
+│   │   ├── account/            # profile, delete, redeem-code
+│   │   ├── admin/               # activity, announcement, api-keys/[id], audits, redeem-codes, search, stats, users
+│   │   ├── announcement/
+│   │   ├── audit/               # the main (synchronous) audit endpoint (+ bulk/)
+│   │   ├── audit/start/  audit/status/[jobId]/   # background-job flow — see Infrastructure & scaling
+│   │   ├── badge/[domain]/  badge/qualys/  badge/mdn/
+│   │   ├── banner-bg/
+│   │   ├── cron/cleanup-unverified/  cron/cleanup-jobs/  cron/security-badges/  # first two are now manual/fallback only — see Infrastructure & scaling
+│   │   ├── payments/nowpayments/ # create, ipn, status, subscribe
+│   │   ├── push/subscribe/      # Web Push subscription registration for background jobs
+│   │   └── settings/
+│   ├── audit-verification/  badge/  bulk/  changelog/  contact/  cookies/
+│   ├── crash-reports/  credits/  disclaimer/  donate/  dpa/  faq/
+│   ├── forgot-password/  guide/  license/  login/  maintenance/  methodology/
+│   ├── offline/  payment/status/  pricing/  privacy/  refund-policy/
+│   ├── register/  sample-report/  settings/  status/  terms/
+│   ├── third-party-services/  trust-center/  verify-email/
+├── components/
+│   ├── AnnouncementBanner.tsx   AuditActionBar.tsx      AuditDefenderGame.tsx
+│   ├── AuditModules.tsx         AuthSidePanel.tsx        BannerCanvas.tsx
+│   ├── CompetitorBattle.tsx     DiffFixes.tsx            Footer.tsx
+│   ├── Header.tsx               Hero.tsx                 HomepageSeoContent.tsx
+│   ├── HoverRevealButton.tsx    IsometricLoader.tsx      LegalLayout.tsx
+│   ├── LiveScanPreview.tsx      # live-preview iframe + real progress overlay, shown while scanning
+│   ├── Logo.tsx                 ModerationGuard.tsx      NotFoundGame.tsx
+│   ├── NotificationEnabler.tsx  # Required notification-permission step (onboarding)
+│   ├── PushGate.tsx             # Redirects accounts without notifications to onboarding; syncs subscription
+│   ├── OAuthButtons.tsx         OfflineGame.tsx          Onboarding.tsx
+│   ├── PasswordInput.tsx        PerformanceMetrics.tsx   PromoKit.tsx
+│   ├── RenderProof.tsx          SampleReportView.tsx     ScanProgress.tsx
+│   ├── ScoreCard.tsx            TrustBadges.tsx          TrustSection.tsx
+│   ├── VectorMetricsVisualizer.tsx  # radar chart of the 6 category scores, toggle under ScoreCard
+│   └── VerifyEmailBanner.tsx
+├── context/
+│   └── AuthContext.tsx
+├── lib/
+│   ├── analyze.ts            # orchestrates a full audit (onProgress callback powers the live overlay)
+│   ├── audit-modules.ts      # turns signals into scored modules + findings
+│   ├── audit-defender-data.ts   audit-log.ts             admin.ts / admin-log.ts
+│   ├── audit-jobs.ts         # Firestore-backed background-job store (create/progress/complete/fail)
+│   ├── audit-request.ts      # shared auth/quota/BYOK resolution — used by both /api/audit and /api/audit/start
+│   ├── ai.ts                    announcement.ts          badge-store.ts
+│   ├── api-keys.ts           # Pro-linked API key issuance/validation for /api/audit
+│   ├── bloom-filter.ts          breadcrumb.ts            constants.ts
+│   ├── counters.ts              crypto.ts                currency.ts
+│   ├── crux.ts                # real-user Core Web Vitals (Chrome UX Report)
+│   ├── deep-signals.ts       # HTML/DOM signal extraction
+│   ├── discount-codes.ts     # redeem/giveaway codes only — percent-off codes removed
+│   ├── dns-email-auth.ts        dns-security.ts
+│   ├── export-payload.ts     # JSON report builder (schemaVersion, summary block, banner)
+│   ├── fetch-json.ts            gemini.ts
+│   ├── legal-pages.ts           network-checks.ts
+│   ├── nowpayments.ts        # invoice creation + IPN HMAC verification
+│   ├── ops.ts                   pagespeed.ts             pdf-export.ts  # radar chart, pie chart, donuts, stacked bar
+│   ├── plans.ts                 rate-limit.ts            security.ts
+│   ├── push.ts                # Web Push (VAPID) — sends the "your audit is ready" notification
+│   ├── security-badges.ts     # cached SSL Labs / MDN Observatory grades (refreshed by cron)
+│   ├── security-badge-svg.ts  # shared SVG renderer for those two badges
+│   ├── seo.ts                   site-context.ts
+│   ├── site-crawl.ts         # multi-page crawl, link graph, JS-render heuristic
+│   ├── tls-check.ts          # live TLS handshake inspection
+│   ├── types.ts                 url-safety.ts            user-moderation.ts
+│   ├── user-settings.ts
+│   └── firebase/
+│       ├── admin.ts
+│       └── client.ts
+├── public/
+│   ├── google08dd6d11c7637a2e.html
+│   ├── llms.txt / llms-full.txt
+│   ├── manifest.webmanifest
+│   ├── security.txt
+│   └── sw.js                 # service worker — receives Web Push, shows the notification
+├── cli/                       # audityxe-cli (npm) — same audit engine, local-first, no account needed
+├── vscode-extension/          # shells out to `npx audityxe-cli@latest` for every command
+├── cloudflare-worker/         # scheduled cleanup (expired jobs, orphaned push subs, unverified accounts) — see its own README.md
+├── CHANGELOG.md  SECURITY.md  CODE_OF_CONDUCT.md  CONTRIBUTING.md
+└── .github/
+    ├── ISSUE_TEMPLATE/  PULL_REQUEST_TEMPLATE.md  FUNDING.yml
+    └── workflows/ci.yml
 ```
 
 Regenerate this block whenever routes or top-level modules are added or removed — it's meant to
@@ -1163,7 +879,7 @@ than a live plugin system.
 
 ## Roadmap
 
-See [`/roadmap`](https://audityxe.vercel.app/roadmap) for what's planned next, and
+See [`/roadmap`](https://audityxe.xyz/roadmap) for what's planned next, and
 [GitHub Issues](https://github.com/zelvior/audityxe/issues) to weigh in or request something.
 
 ## Infrastructure & scaling
@@ -1220,7 +936,7 @@ never end up in a committed file).
 ## Credits
 
 Audityxe is built on the work of many others — see the full
-[Credits page](https://audityxe.vercel.app/credits) for every tool, framework, font, and
+[Credits page](https://audityxe.xyz/credits) for every tool, framework, font, and
 interactive-component source used, with attribution.
 
 ## License
@@ -1247,7 +963,7 @@ this license gives to AI systems asked to replicate it.
 - [Product Hunt](https://www.producthunt.com/products/audityxe) · [ProgrammerNeeds](https://programmerneeds.com/tools/audityxe-a2486b) · [VibeRank](https://viberank.dev/apps/Audityxe)
 - [YouTube](https://youtube.com/@zelviorhere) · [Linktree](https://linktr.ee/zelvior) · [ORCID](https://orcid.org/0009-0009-2376-367X) · [KittyLaunch](https://kittylaunch.com/p/audityxe)
 - [Blog write-up](https://zelvior.blogspot.com/2026/09/audityxe.html) · [Uptime status](https://stats.uptimerobot.com/PHQOGeVpYz)
-- [MDN HTTP Observatory scan](https://developer.mozilla.org/en-US/observatory/analyze?host=audityxe.vercel.app) · [SSL Labs scan](https://www.ssllabs.com/ssltest/analyze.html?d=audityxe.vercel.app) · [Omnintel scan](https://omnintel.net/scan/audityxe.vercel.app) · [WebScan Radar](https://webscan-radar.com/)
+- [MDN HTTP Observatory scan](https://developer.mozilla.org/en-US/observatory/analyze?host=audityxe.xyz) · [SSL Labs scan](https://www.ssllabs.com/ssltest/analyze.html?d=audityxe.xyz) · [Omnintel scan](https://omnintel.net/scan/audityxe.xyz) · [WebScan Radar](https://webscan-radar.com/)
 
 ---
 

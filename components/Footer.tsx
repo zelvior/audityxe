@@ -5,6 +5,7 @@ import Link from "next/link";
 import Logo from "./Logo";
 import HoverRevealButton from "./HoverRevealButton";
 import { Heart, ChevronDown, Youtube, Link2 } from "lucide-react";
+import { SEO_DEEP_LINKS } from "@/lib/seo-nav";
 
 // The real, minimal ORCID mark (a green circle with a white "iD"
 // wordmark) — lucide-react has no ORCID icon, and a generic badge/id
@@ -75,6 +76,20 @@ const COLUMNS: { title: string; links: { href: string; label: string }[] }[] = [
       { href: "/sample-report", label: "Sample Report" },
       { href: "/badge", label: "Get a Badge" },
       { href: "/audit-verification", label: "Verify a Badge" },
+    ],
+  },
+  {
+    title: "Docs",
+    links: [
+      { href: "/what-is-audityxe", label: "What is Audityxe?" },
+      { href: "/docs", label: "Documentation" },
+      { href: "/cli", label: "CLI (npm)" },
+      { href: "/integrations", label: "CI/CD & VS Code" },
+      { href: "/capabilities", label: "Capabilities" },
+      { href: "/checks", label: "What we check" },
+      { href: "/compare", label: "Compare tools" },
+      { href: "/glossary", label: "Glossary" },
+      { href: "/troubleshooting", label: "Troubleshooting" },
     ],
   },
   {
@@ -274,6 +289,26 @@ export default function Footer() {
             ))}
           </div>
         </div>
+
+        {/* The popover menus above only render their links while open, so
+            none of these URLs exist in the server-rendered HTML a crawler
+            sees. This visually-hidden (but accessible and crawlable) nav
+            exposes every footer link, plus the SEO hub pages' deep links,
+            to search engines and AI crawlers without changing the UI. */}
+        <nav aria-label="Site directory" className="sr-only">
+          <ul>
+            {COLUMNS.flatMap((col) => col.links).map((l) => (
+              <li key={l.href}>
+                <Link href={l.href}>{l.label}</Link>
+              </li>
+            ))}
+            {SEO_DEEP_LINKS.map((l) => (
+              <li key={l.href}>
+                <Link href={l.href}>{l.label}</Link>
+              </li>
+            ))}
+          </ul>
+        </nav>
 
         <p className="mt-4 text-[9px] font-mono text-text-secondary/40 text-center">
           Open-source work of{" "}

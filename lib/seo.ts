@@ -10,14 +10,26 @@ import type { Metadata } from "next";
  * and can get them dropped from the index entirely in favor of the
  * homepage, regardless of how good their own content is.
  */
-export const SITE_URL = "https://audityxe.vercel.app";
+export const SITE_URL = "https://audityxe.xyz";
 
 /** Canonical + OG url for a normal, public, indexable page. */
-export function canonicalMeta(path: string): Pick<Metadata, "alternates" | "openGraph"> {
+export function canonicalMeta(path: string): Pick<Metadata, "alternates" | "openGraph" | "twitter"> {
   const url = path === "/" ? "/" : `/${path.replace(/^\/+/, "")}`;
+  // Next.js replaces (does not deep-merge) a parent's openGraph/twitter
+  // object when a child defines its own. Returning only `{ url }` here
+  // silently dropped og:image, og:type, og:site_name and the twitter
+  // card from EVERY page using this helper, so shared links rendered
+  // with no preview image. Re-state the shared fields; the page's own
+  // title/description are still filled in by Next from its metadata.
   return {
     alternates: { canonical: url },
-    openGraph: { url },
+    openGraph: {
+      url,
+      type: "website",
+      siteName: "Audityxe",
+      images: [{ url: "/opengraph.png", width: 1200, height: 630, alt: "Audityxe — website audit tool" }],
+    },
+    twitter: { card: "summary_large_image", site: "@audityxe", images: ["/opengraph.png"] },
   };
 }
 
