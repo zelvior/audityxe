@@ -42,7 +42,7 @@ import {
 import { RiskInput, RiskResult, computeRisk, limitMultiplier } from "./risk";
 import { getUserLimits } from "../user-limits";
 
-export type AbuseRoute = "audit" | "bulk" | "redeem" | "payment" | "register";
+export type AbuseRoute = "audit" | "bulk" | "redeem" | "payment" | "register" | "whoami" | "apikeys";
 
 interface Identity {
   uid: string;
@@ -57,6 +57,9 @@ const LIMITS: Record<AbuseRoute, { ip: [number, number][]; device: [number, numb
   redeem: { ip: [[12, 3600]], device: [[10, 3600]], uid: [[10, 3600]] },
   payment: { ip: [[30, 3600]], device: [[15, 3600]], uid: [[12, 3600]] },
   register: { ip: [[90, 3600]], device: [[60, 3600]], uid: [[60, 3600]] },
+  // CLI/extension key check: cheap, but it is the endpoint a key-guesser would hammer.
+  whoami: { ip: [[60, 60], [600, 3600]], device: [[30, 60]], uid: [[30, 60]] },
+  apikeys: { ip: [[20, 3600]], device: [[10, 3600]], uid: [[10, 3600]] },
 };
 
 const BAN_POINTS = 12; // strike points inside 24h that trigger an auto-ban
