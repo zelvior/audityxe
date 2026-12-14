@@ -8,9 +8,10 @@ export const dynamic = "force-dynamic";
 
 /**
  * Registers the signed-in account's browser for audit-complete Web Push
- * notifications. Notifications are required (enabled during onboarding,
- * re-synced on every sign-in by components/PushGate.tsx), so this is
- * account-level and idempotent — not a per-audit opt-in.
+ * notifications. Notifications are optional: browsers that granted
+ * permission are registered here (and re-synced on sign-in by
+ * components/PushGate.tsx). Account-level and idempotent — not a
+ * per-audit opt-in.
  */
 export async function POST(req: NextRequest) {
   if (!isTrustedOrigin(req)) {

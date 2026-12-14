@@ -33,8 +33,8 @@ const STEPS = [
   {
     icon: Bell,
     title: "Get Notified",
-    description: "Notifications are on for every account — you're alerted each time an audit completes, even if the tab is closed.",
-    action: { label: "Check Notification Setup", href: "/onboarding/notifications" },
+    description: "Optional: turn on notifications to be alerted each time an audit completes, even if the tab is closed.",
+    action: { label: "Notification Settings", href: "/onboarding/notifications" },
   },
   {
     icon: Download,

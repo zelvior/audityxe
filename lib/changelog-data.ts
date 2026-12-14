@@ -6,6 +6,13 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: "3.21.0",
+    date: "December 2026",
+    changes: [
+      "Changed: notifications are now optional. The notification permission prompt can be skipped during onboarding (home-page tour and /onboarding/notifications), and signed-in users are no longer redirected to it. Anyone who does enable notifications still gets audit-complete alerts.",
+    ],
+  },
+  {
     version: "3.20.0",
     date: "October 2026",
     changes: [

@@ -5,9 +5,10 @@ import { Bell, BellRing, Check, AlertCircle } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import { PushStatus, currentPushStatus, enablePush, syncPushSubscription } from "@/lib/push-client";
 
-/** Required notification permission step. `onSatisfied` fires once
- * notifications are on — or can't be required (unsupported browser /
- * server without VAPID keys), so nobody is ever permanently stuck. */
+/** Optional notification permission step. `onSatisfied` reports whether
+ * notifications are on (or can't be offered: unsupported browser / server
+ * without VAPID keys). Callers must NOT gate progress on it — it only
+ * lets them tweak their copy. */
 export default function NotificationEnabler({ onSatisfied }: { onSatisfied: (satisfied: boolean) => void }) {
   const { getToken, user } = useAuth();
   const [status, setStatus] = useState<PushStatus>("needs-permission");
@@ -51,7 +52,7 @@ export default function NotificationEnabler({ onSatisfied }: { onSatisfied: (sat
   if (status === "unsupported" || status === "unavailable") {
     return (
       <p className="text-sm text-text-secondary">
-        This browser or deployment can't receive push notifications, so this step isn't required here. You can continue.
+        This browser or deployment can't receive push notifications. You can continue without them.
       </p>
     );
   }
@@ -60,7 +61,7 @@ export default function NotificationEnabler({ onSatisfied }: { onSatisfied: (sat
       <div className="space-y-3">
         <p className="flex items-start gap-2 text-sm text-rose">
           <AlertCircle size={16} className="mt-0.5 shrink-0" />
-          Notifications are blocked for this site. Allow them in your browser's site settings (the lock icon next to the address bar), then re-check.
+          Notifications are blocked for this site. That's fine — you can keep using Audityxe without them. If you change your mind, allow them in your browser's site settings (the lock icon next to the address bar), then re-check.
         </p>
         <button
           type="button"

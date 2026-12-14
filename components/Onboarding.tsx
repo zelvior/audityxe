@@ -6,18 +6,17 @@ import NotificationEnabler from "@/components/NotificationEnabler";
 
 const STORAGE_KEY = "audityxe:onboarding-completed";
 
-const STEPS: { icon: typeof Zap; text: string; requiresNotifications?: boolean }[] = [
+const STEPS: { icon: typeof Zap; text: string; offersNotifications?: boolean }[] = [
   { icon: Zap, text: "Paste any URL below and click Analyze. No setup, first result in under a minute." },
   { icon: ShieldCheck, text: "You'll get 6 category scores plus a written verdict, backed by real HTTP/HTML signals, not a guess." },
   { icon: Layers, text: "Sign in to save your daily quota and unlock competitor comparison, promo copy, and bulk audits on paid plans." },
-  { icon: Bell, text: "Last step: turn on notifications. You'll be alerted every time an audit completes, even if you've closed the tab. This is required.", requiresNotifications: true },
+  { icon: Bell, text: "Last step (optional): turn on notifications to be alerted whenever an audit completes, even if you've closed the tab. Prefer not to? You can skip this and use everything else as normal.", offersNotifications: true },
 ];
 
 export default function Onboarding() {
   const [visible, setVisible] = useState(false);
   const [step, setStep] = useState(0);
   const [videoPlaying, setVideoPlaying] = useState(false);
-  const [notificationsOk, setNotificationsOk] = useState(false);
 
   useEffect(() => {
     if (typeof window === "undefined") return;
@@ -32,13 +31,12 @@ export default function Onboarding() {
   function next() {
     if (step < STEPS.length - 1) {
       setStep((s) => s + 1);
-    } else if (notificationsOk) {
+    } else {
       complete();
     }
   }
 
-  // Skipping lands on the required notification step instead of
-  // dismissing onboarding outright.
+  // Skipping jumps to the final (optional) notification step.
   function skip() {
     setStep(STEPS.length - 1);
   }
@@ -51,16 +49,14 @@ export default function Onboarding() {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
       <div className="relative w-full max-w-lg mx-4 glass rounded-2xl p-6 sm:p-8">
-        {/* Close button — hidden on the required notification step */}
-        {!isLastStep && (
-          <button
-            onClick={skip}
-            aria-label="Skip to notifications"
-            className="absolute top-4 right-4 text-text-secondary hover:text-text-primary transition"
-          >
-            <X size={20} />
-          </button>
-        )}
+        {/* Close button — skips ahead, or dismisses onboarding on the last step */}
+        <button
+          onClick={isLastStep ? complete : skip}
+          aria-label={isLastStep ? "Close onboarding" : "Skip to notifications"}
+          className="absolute top-4 right-4 text-text-secondary hover:text-text-primary transition"
+        >
+          <X size={20} />
+        </button>
 
         {/* Step indicator */}
         <div className="flex items-center gap-1.5 mb-6">
@@ -84,9 +80,9 @@ export default function Onboarding() {
           {STEPS[step].text}
         </p>
 
-        {STEPS[step].requiresNotifications && (
+        {STEPS[step].offersNotifications && (
           <div className="mb-6">
-            <NotificationEnabler onSatisfied={setNotificationsOk} />
+            <NotificationEnabler onSatisfied={() => {}} />
           </div>
         )}
 
@@ -131,12 +127,16 @@ export default function Onboarding() {
               Skip
             </button>
           ) : (
-            <span />
+            <button
+              onClick={complete}
+              className="text-xs font-mono text-text-secondary hover:text-text-primary transition"
+            >
+              Not now
+            </button>
           )}
           <button
             onClick={next}
-            disabled={isLastStep && !notificationsOk}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-btn bg-secondary text-sm font-semibold hover:brightness-110 transition disabled:opacity-40 disabled:cursor-not-allowed"
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-btn bg-secondary text-sm font-semibold hover:brightness-110 transition"
           >
             {isLastStep ? "Get started" : "Next"}
             <ArrowRight size={14} />

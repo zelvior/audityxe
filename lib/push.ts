@@ -70,8 +70,9 @@ export interface StoredPushSubscription {
 // One document per account, holding every device/browser that account
 // has enabled notifications on — so an audit finishing always reaches
 // the person, regardless of which tab/device started it or whether any
-// tab is still open. Notifications are a required part of onboarding
-// (see components/PushGate.tsx), so there is no per-audit opt-in.
+// tab is still open. Notifications are optional: only accounts whose
+// browser granted permission have a subscription here, and there is no
+// per-audit opt-in.
 const SUBS_COLLECTION = "pushSubscriptions";
 const MAX_DEVICES_PER_USER = 10;
 
