@@ -27,6 +27,49 @@ servers:
     description: Production
 
 paths:
+  /api/og:
+    get:
+      summary: Generate dynamic OpenGraph preview card
+      description: Stateless 1200x630 PNG score card generator for shared audit links (no data stored server-side).
+      operationId: getOgCard
+      parameters:
+        - name: u
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 120
+          description: Audited domain or host label to render on the card.
+        - name: s
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 8
+          description: Overall score on the 0-10 scale (for example 8.4).
+        - name: v
+          in: query
+          required: false
+          schema:
+            type: string
+            maxLength: 48
+          description: Short verdict text.
+        - name: g
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: ["A+", "A", "B", "C", "D", "F"]
+          description: Optional Security Grade badge.
+      responses:
+        "200":
+          description: PNG image (1200x630)
+          content:
+            image/png:
+              schema:
+                type: string
+                format: binary
+
   /api/audit:
     post:
       summary: Run a website audit
@@ -81,6 +124,27 @@ paths:
                     "max" runs the maximum-coverage crawl (up to 50 pages, 5 hops).
                     "ultra" pushes past normal limits (up to 100 pages, 8 hops,
                     16 concurrent, 3 retries). All available on every plan.
+                previousAudit:
+                  type: object
+                  description: Optional prior audit snapshot for the same host to compute a deterministic What Changed? diff.
+                  properties:
+                    overall:
+                      type: number
+                    categories:
+                      type: array
+                      items:
+                        $ref: "#/components/schemas/CategoryScore"
+                    modules:
+                      type: array
+                      items:
+                        $ref: "#/components/schemas/AuditModule"
+                    fixes:
+                      type: array
+                      items:
+                        $ref: "#/components/schemas/FixItem"
+                    createdAt:
+                      type: string
+                      format: date-time
       responses:
         "200":
           description: Audit completed successfully.
@@ -217,6 +281,15 @@ components:
           type: string
         overall:
           type: number
+        securityGrade:
+          type: string
+          nullable: true
+          enum: ["A+", "A", "B", "C", "D", "F", null]
+          description: Deterministic security posture grade (A+ to F) computed from live headers, HSTS preload, CSP quality, and HTTPS.
+        diff:
+          type: object
+          nullable: true
+          description: Present when previousAudit was supplied on the request; summarizes fixed, regressed, and new findings.
         verdict:
           type: string
         categories:

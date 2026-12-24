@@ -57,6 +57,7 @@ logs/
 audit-*.pdf
 audit-*.json
 audit-*.md
+!schemas/*.json
 
 # ── OS / editor cruft ─────────────────────────────────────────
 .DS_Store

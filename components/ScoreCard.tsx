@@ -13,7 +13,27 @@ function colorFor(score: number) {
   return { bar: "bg-rose", text: "text-rose", ring: "rgb(var(--color-rose))" };
 }
 
-export default function ScoreCard({ result }: { result: AuditResult }) {
+function gradeBadgeClasses(grade: NonNullable<AuditResult["securityGrade"]>): string {
+  if (grade === "A+" || grade === "A") return "bg-emerald/15 text-emerald border-emerald/30";
+  if (grade === "B" || grade === "C") return "bg-amber/15 text-amber border-amber/30";
+  return "bg-rose/15 text-rose border-rose/30";
+}
+
+export interface ScoreCardProps {
+  result: AuditResult;
+  completedFixIds?: string[];
+  isSharedView?: boolean;
+  isReauditing?: boolean;
+  onReauditCompare?: () => void;
+}
+
+export default function ScoreCard({
+  result,
+  completedFixIds = [],
+  isSharedView = false,
+  isReauditing = false,
+  onReauditCompare,
+}: ScoreCardProps) {
   const [showVectorView, setShowVectorView] = useState(false);
   const overallColor = colorFor(result.overall);
   const circumference = 2 * Math.PI * 54;
@@ -24,10 +44,26 @@ export default function ScoreCard({ result }: { result: AuditResult }) {
       <div className="max-w-4xl mx-auto glass rounded-card p-4 sm:p-6 md:p-8">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6 sm:mb-8">
           <div className="min-w-0">
-            <p className="text-xs font-mono text-text-secondary">AUDIT RESULT FOR</p>
+            <div className="flex items-center gap-2 flex-wrap">
+              <p className="text-xs font-mono text-text-secondary">AUDIT RESULT FOR</p>
+              {result.securityGrade && (
+                <span
+                  className={`inline-flex items-center text-[11px] font-mono font-bold px-2 py-0.5 rounded-full border ${gradeBadgeClasses(result.securityGrade)}`}
+                  title="Deterministic Security Posture Grade (Headers, HSTS/CSP quality, CORS, Cookies, TLS)"
+                >
+                  Security Grade {result.securityGrade}
+                </span>
+              )}
+            </div>
             <p className="font-display font-semibold text-lg sm:text-xl break-all">{result.url}</p>
           </div>
-          <AuditActionBar result={result} />
+          <AuditActionBar
+            result={result}
+            completedFixIds={completedFixIds}
+            isSharedView={isSharedView}
+            isReauditing={isReauditing}
+            onReauditCompare={onReauditCompare}
+          />
         </div>
 
         <div className="flex flex-col sm:flex-row gap-6 sm:gap-8 items-center sm:items-start mb-8 sm:mb-10">

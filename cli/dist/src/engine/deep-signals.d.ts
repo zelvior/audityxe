@@ -31,6 +31,15 @@ export interface AccessibilitySignals {
      * accessibility module that focus-visible replacements or `@media`
      * rules may live in an external stylesheet we don't fetch. */
     hasExternalStylesheets: boolean;
+    /** WCAG 2.2 static DOM quick-wins */
+    duplicateIdCount: number;
+    duplicateIds: string[];
+    hasMainLandmark: boolean;
+    emptyHeadingCount: number;
+    javascriptVoidLinkCount: number;
+    ariaTypoIssues: string[];
+    missingAutocompleteCount: number;
+    missingAutocompleteFields: string[];
 }
 export interface TechStackSignals {
     generator: string | null;
@@ -195,6 +204,57 @@ export interface LinkAndCrawlerSignals {
     metaRobotsVsHeaderConflict: boolean;
     aiTrainingOptOut: boolean;
 }
+export interface HtmlPerformanceSignals {
+    /** `<script src="...">` inside `<head>` without defer, async, or type="module". */
+    renderBlockingHeadScripts: string[];
+    /** Above-the-fold / hero non-lazy images lacking `fetchpriority="high"`. */
+    heroImgCount: number;
+    heroImgMissingFetchPriority: number;
+    heroImgMissingFetchPrioritySamples: string[];
+    /** `<link rel="preload" ...>` count and excessive flag (> 4). */
+    preloadCount: number;
+    excessivePreloads: boolean;
+    /** Font loading `font-display: swap` hygiene. */
+    fontDisplaySwapChecked: boolean;
+    googleFontsMissingDisplaySwap: number;
+    inlineFontFaceMissingDisplaySwap: number;
+    /** Transfer compression (`br`, `gzip`, `deflate`, `zstd`). */
+    htmlSizeBytes: number | null;
+    contentEncoding: string | null;
+    transferEncoding: string | null;
+    isCompressed: boolean | null;
+    /** HTTP/3 (Alt-Svc) hint. */
+    altSvcHeader: string | null;
+    supportsHttp3Hint: boolean;
+}
+export interface HreflangEntry {
+    lang: string;
+    href: string;
+}
+export interface SeoAdvancedSignals {
+    /** RSS / Atom feed autodiscovery links (`<link rel="alternate" type="application/rss+xml">`). */
+    feedAutodiscoveryUrls: {
+        url: string;
+        type: string;
+        title: string | null;
+    }[];
+    /** `hreflang` link validation. */
+    hreflangCount: number;
+    hreflangInvalidCodes: string[];
+    hreflangHasXDefault: boolean;
+    hreflangRelativeUrls: string[];
+    hreflangMissingSelfRef: boolean;
+    hreflangIssues: string[];
+    /** Canonical vs `og:url` mismatch (normalized ignoring trailing slash and http->https). */
+    canonicalUrl: string | null;
+    ogUrl: string | null;
+    canonicalVsOgUrlMismatch: boolean;
+    /** Schema.org Rich Results missing required/recommended fields. */
+    richResultIssues: {
+        type: string;
+        missing: string[];
+    }[];
+}
 export interface DeepSignals {
     accessibility: AccessibilitySignals;
     techStack: TechStackSignals;
@@ -210,5 +270,13 @@ export interface DeepSignals {
     sri: SriSignals;
     cspOrigins: CspOriginSignals;
     linkSafety: LinkAndCrawlerSignals;
+    htmlPerformance: HtmlPerformanceSignals;
+    seoAdvanced: SeoAdvancedSignals;
 }
-export declare function extractDeepSignals(html: string, serverHeaderValue?: string | null, xRobotsTagValue?: string | null, baseUrl?: string): DeepSignals;
+export interface ResponseMetaInput {
+    htmlSizeBytes?: number | null;
+    contentEncoding?: string | null;
+    transferEncoding?: string | null;
+    altSvc?: string | null;
+}
+export declare function extractDeepSignals(html: string, serverHeaderValue?: string | null, xRobotsTagValue?: string | null, baseUrl?: string, responseMeta?: ResponseMetaInput): DeepSignals;

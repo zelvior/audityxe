@@ -9,7 +9,9 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "test": "node scripts/test-bimi-svg.mjs && tsx scripts/test-password.ts && tsx scripts/test-site-config.ts && tsx scripts/test-user-limits.ts && tsx scripts/test-kill-switch.ts && tsx scripts/test-abuse.ts && tsx scripts/test-retention.ts && tsx scripts/test-admin-users.ts && tsx scripts/test-admin-paginate.ts && tsx scripts/test-payments.ts && tsx scripts/test-worker-retention.ts && tsx scripts/test-audit-fp-fn.ts && tsx scripts/test-audit-v2-checks.ts && tsx scripts/test-workflow-and-ux.ts && tsx scripts/test-og-route.ts && tsx scripts/test-audit-cli.ts",
+    "test:audit": "tsx scripts/test-audit-fp-fn.ts && tsx scripts/test-audit-v2-checks.ts && tsx scripts/test-workflow-and-ux.ts && tsx scripts/test-og-route.ts && tsx scripts/test-audit-cli.ts"
   },
   "dependencies": {
     "@google-cloud/firestore": "^9.1.0",
@@ -37,6 +39,7 @@
     "eslint-config-next": "14.2.35",
     "postcss": "^8.5.26",
     "tailwindcss": "^3.4.7",
+    "tsx": "^4.23.16",
     "typescript": "^5.5.4"
   },
   "overrides": {

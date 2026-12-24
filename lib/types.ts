@@ -177,6 +177,8 @@ export interface PageSpeedSummary {
   finalScreenshotDesktopDataUrl: string | null;
 }
 
+export type SecurityGrade = "A+" | "A" | "B" | "C" | "D" | "F";
+
 export interface AuditResult {
   url: string;
   overall: number;
@@ -185,6 +187,8 @@ export interface AuditResult {
   fixes: FixItem[];
   /** Which crawl mode produced this result — "fast", "deep", "max", or "ultra". */
   crawlMode: "fast" | "deep" | "max" | "ultra";
+  /** Deterministic security posture grade derived from headers, TLS, CORS, cookies, and redirects. */
+  securityGrade?: SecurityGrade;
   xPost: string;
   linkedinPost: string;
   /** What kind of site this looks like (SaaS, e-commerce, blog, etc.)

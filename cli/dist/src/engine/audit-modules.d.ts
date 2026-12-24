@@ -6,7 +6,7 @@ import { SiteContext } from "./site-context";
 import { TlsCertInfo } from "./tls-check";
 import { DnsSecurityResult } from "./dns-security";
 import { EmailAuthInfo } from "./dns-email-auth";
-import { DeepSignals } from "./deep-signals";
+import { DeepSignals, ResponseMetaInput } from "./deep-signals";
 export declare function statusFromFindings(findings: AuditModuleFinding[]): {
     status: "good" | "warning" | "critical";
     score: number | null;
@@ -45,7 +45,7 @@ export interface RobotsAiCrawlerSummary {
     blocksAllStar: boolean;
 }
 export declare function evaluateAiCrawlersInRobotsTxt(robotsTxt: string | null): RobotsAiCrawlerSummary;
-export declare function buildDeepSignalModules(html: string, finalUrl: string, headers: Record<string, string>, robotsTxt: string | null, auxiliary?: Awaited<ReturnType<typeof checkAuxiliaryFiles>>["auxiliary"]): {
+export declare function buildDeepSignalModules(html: string, finalUrl: string, headers: Record<string, string>, robotsTxt: string | null, auxiliary?: Awaited<ReturnType<typeof checkAuxiliaryFiles>>["auxiliary"], responseMeta?: ResponseMetaInput): {
     modules: AuditModule[];
     signals: DeepSignals;
     robotsAiCrawlers: RobotsAiCrawlerSummary;

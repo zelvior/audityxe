@@ -6,6 +6,7 @@ import {
   CategoryScore,
   CheckFinding,
   FixItem,
+  SecurityGrade,
 } from "./types";
 import {
   hasHtml5Doctype,
@@ -54,6 +55,10 @@ export interface FetchSnapshot {
   httpsDowngradeDetected: boolean;
   redirectLoopDetected: boolean;
   cookiesOmittedPossiblyBotGated: boolean;
+  htmlSizeBytes?: number;
+  contentEncoding?: string | null;
+  transferEncoding?: string | null;
+  altSvc?: string | null;
   error?: string;
 }
 
@@ -245,6 +250,10 @@ export async function fetchPageSnapshot(targetUrl: string, timeoutMs = 12000, al
     httpsDowngradeDetected,
     redirectLoopDetected,
     cookiesOmittedPossiblyBotGated,
+    htmlSizeBytes: html ? Buffer.byteLength(html, "utf8") : 0,
+    contentEncoding: finalHeaders["content-encoding"] || null,
+    transferEncoding: finalHeaders["transfer-encoding"] || null,
+    altSvc: finalHeaders["alt-svc"] || null,
     error: !lastRes ? "Failed to fetch page." : undefined,
   };
 }
@@ -592,12 +601,18 @@ export function computeReadability(text: string): HtmlContentAnalysis["readabili
 export interface SecurityHeadersAnalysis {
   findings: CheckFinding[];
   score: number;
+  grade: SecurityGrade;
   metrics: {
     hasHsts: boolean;
     hstsMaxAge: number | null;
+    hstsIncludeSubDomains: boolean;
+    hstsPreload: boolean;
+    hstsPreloadReady: boolean;
     hasCsp: boolean;
     cspStrict: boolean;
     cspHasFrameAncestors: boolean;
+    cspQualityScore: number | null;
+    cspQualityNotes: string[];
     hasXFrameOptions: boolean;
     xFrameOptionsValid: boolean;
     hasNosniff: boolean;
@@ -605,6 +620,9 @@ export interface SecurityHeadersAnalysis {
     referrerPolicy: string | null;
     referrerPolicyValid: boolean;
     coopEffective: boolean;
+    coepEffective: boolean;
+    corpEffective: boolean;
+    corpValue: string | null;
     permissionsPolicyUnsafeWildcards: string[];
     serverVersionDisclosed: string | null;
     poweredByVersionDisclosed: string | null;
@@ -612,6 +630,44 @@ export interface SecurityHeadersAnalysis {
     cacheControlPublicOnSensitivePage: boolean;
     cachingDirectives: string[];
   };
+}
+
+/**
+ * Deterministic A+ to F security header grade derived strictly from verified
+ * response headers, HTTPS status, CORS posture, and cache safety.
+ */
+export function computeSecurityHeadersGrade(
+  analysis: Pick<SecurityHeadersAnalysis, "score" | "metrics">,
+  options: { isHttps: boolean; hasCriticalExposure?: boolean }
+): SecurityGrade {
+  const m = analysis.metrics;
+  if (!options.isHttps || options.hasCriticalExposure) return "F";
+  const hasCriticalCors = analysis.score <= 2.5 || (m.corsWildcardPublicHtml === false && false);
+  void hasCriticalCors;
+  if (!m.hasHsts && !m.hasCsp && !m.nosniffValid) return "F";
+  if (analysis.score < 5.5 || (!m.hasHsts && !m.nosniffValid)) return "D";
+  if (analysis.score < 7.0 || !m.hasHsts) return "C";
+  if (analysis.score < 8.5 || !m.hasCsp) return "B";
+
+  const hasClickjackProtection = m.xFrameOptionsValid || m.cspHasFrameAncestors;
+  const hasIsolationHeader = m.coepEffective || m.corpEffective;
+  const cspQualityOk = m.cspStrict && (m.cspQualityScore ?? 0) >= 70;
+  const allHardeningPresent =
+    m.hasHsts &&
+    m.hstsPreloadReady &&
+    cspQualityOk &&
+    m.nosniffValid &&
+    hasClickjackProtection &&
+    m.referrerPolicyValid &&
+    m.coopEffective &&
+    hasIsolationHeader &&
+    m.permissionsPolicyUnsafeWildcards.length === 0 &&
+    !m.serverVersionDisclosed &&
+    !m.poweredByVersionDisclosed &&
+    !m.cacheControlPublicOnSensitivePage &&
+    analysis.score >= 9.0;
+
+  return allHardeningPresent ? "A+" : "A";
 }
 
 export function analyzeSecurityHeaders(
@@ -633,10 +689,13 @@ export function analyzeSecurityHeaders(
 
   const isHttps = finalUrl.startsWith("https://");
 
-  // 1. HSTS
+  // 1. HSTS (+ Preload readiness: max-age >= 31536000 + includeSubDomains + preload)
   const hstsRaw = headers["strict-transport-security"] || "";
   let hasHsts = false;
   let hstsMaxAge: number | null = null;
+  let hstsIncludeSubDomains = false;
+  let hstsPreload = false;
+  let hstsPreloadReady = false;
   if (!isHttps) {
     warn(
       "HSTS not applicable over plain HTTP",
@@ -657,22 +716,40 @@ export function analyzeSecurityHeaders(
         fail("HSTS disabled (max-age=0)", "Strict-Transport-Security sets max-age=0, which explicitly disables HSTS protection.");
       } else {
         hasHsts = true;
-        const hasSub = /\bincludeSubDomains\b/i.test(hstsRaw);
-        const hasPreload = /\bpreload\b/i.test(hstsRaw);
+        hstsIncludeSubDomains = /\bincludeSubDomains\b/i.test(hstsRaw);
+        hstsPreload = /\bpreload\b/i.test(hstsRaw);
+        hstsPreloadReady = hstsMaxAge >= 31536000 && hstsIncludeSubDomains && hstsPreload;
         pass(
           "HSTS enabled",
-          `Strict-Transport-Security active (max-age=${hstsMaxAge}${hasSub ? ", includeSubDomains" : ""}${hasPreload ? ", preload" : ""}).`
+          `Strict-Transport-Security active (max-age=${hstsMaxAge}${hstsIncludeSubDomains ? ", includeSubDomains" : ""}${hstsPreload ? ", preload" : ""}).`
         );
+        if (!hstsPreloadReady) {
+          const missingParts: string[] = [];
+          if (hstsMaxAge < 31536000) missingParts.push(`max-age >= 31536000 (currently ${hstsMaxAge})`);
+          if (!hstsIncludeSubDomains) missingParts.push("includeSubDomains");
+          if (!hstsPreload) missingParts.push("preload");
+          pass(
+            "HSTS preload readiness (optional hardening)",
+            `HSTS is active, and can be upgraded for browser HSTS preload eligibility by adding: ${missingParts.join(", ")}.`
+          );
+        } else {
+          pass(
+            "HSTS preload-ready",
+            "Strict-Transport-Security meets all browser HSTS preload requirements (max-age >= 31536000, includeSubDomains, preload)."
+          );
+        }
       }
     }
   }
 
-  // 2. CSP
+  // 2. CSP (+ Quality Score: object-src 'none', form-action, upgrade-insecure-requests, overly broad img-src *)
   const cspRaw = (headers["content-security-policy"] || headers["content-security-policy-report-only"] || "").trim();
   const cspEnforced = (headers["content-security-policy"] || "").trim();
   let hasCsp = false;
   let cspStrict = false;
   let cspHasFrameAncestors = false;
+  let cspQualityScore: number | null = null;
+  const cspQualityNotes: string[] = [];
 
   if (!cspRaw) {
     warn(
@@ -724,19 +801,74 @@ export function analyzeSecurityHeaders(
     if (hasBaseUriWildcard) cspIssues.push("sets base-uri *");
     if (hasFrameAncestorsWildcard) cspIssues.push("sets frame-ancestors *");
 
+    // CSP Quality Score (0–100): evaluates defense-in-depth directives respecting default-src fallbacks
+    let qScore = 100;
+    if (!cspEnforced) {
+      qScore -= 25;
+      cspQualityNotes.push("Report-Only mode (-25)");
+    }
+    if (hasUnsafeInlineScript && !hasNonceOrHashOrStrictDynamic) {
+      qScore -= 20;
+      cspQualityNotes.push("'unsafe-inline' without nonce/hash/strict-dynamic (-20)");
+    }
+    if (hasUnsafeEval) {
+      qScore -= 15;
+      cspQualityNotes.push("'unsafe-eval' allowed (-15)");
+    }
+    if (hasScriptWildcard) {
+      qScore -= 25;
+      cspQualityNotes.push("Wildcard/data:/http: in script-src (-25)");
+    }
+
+    const effectiveObjectSrc = directives.has("object-src") ? directives.get("object-src") || "" : defaultSrc;
+    const hasSafeObjectSrc = /(?:^|\s)'none'(?:\s|$)/.test(effectiveObjectSrc) || /(?:^|\s)'self'(?:\s|$)/.test(effectiveObjectSrc);
+    if (!hasSafeObjectSrc) {
+      qScore -= 10;
+      cspQualityNotes.push("Missing object-src 'none' (-10)");
+    }
+
+    const effectiveFormAction = directives.has("form-action") ? directives.get("form-action") || "" : defaultSrc;
+    const hasSafeFormAction = directives.has("form-action")
+      ? !/(?:^|\s)\*(?:\s|$)/.test(effectiveFormAction)
+      : /(?:^|\s)'(?:none|self)'(?:\s|$)/.test(defaultSrc);
+    if (!hasSafeFormAction) {
+      qScore -= 10;
+      cspQualityNotes.push("Missing restrictive form-action directive (-10)");
+    }
+
+    const effectiveImgSrc = directives.has("img-src") ? directives.get("img-src") || "" : defaultSrc;
+    const hasBroadImgSrc = /(?:^|\s)\*(?:\s|$)/.test(effectiveImgSrc);
+    if (hasBroadImgSrc) {
+      qScore -= 5;
+      cspQualityNotes.push("Overly broad img-src * (-5)");
+    }
+
+    const hasUpgradeInsecure = directives.has("upgrade-insecure-requests");
+    if (isHttps && !hasUpgradeInsecure && !/(?:^|\s)https:(?:\s|$)/.test(defaultSrc) && !/(?:^|\s)'(?:none|self)'(?:\s|$)/.test(defaultSrc)) {
+      qScore -= 5;
+      cspQualityNotes.push("Consider upgrade-insecure-requests (-5)");
+    }
+
+    cspQualityScore = Math.max(0, Math.min(100, qScore));
+
     if (cspIssues.length > 0) {
       if (hasScriptWildcard || hasBaseUriWildcard || hasFrameAncestorsWildcard) {
-        fail("Weak Content-Security-Policy", `CSP contains permissive directive(s): ${cspIssues.join("; ")}.`);
+        fail("Weak Content-Security-Policy", `CSP contains permissive directive(s): ${cspIssues.join("; ")} (Quality: ${cspQualityScore}/100).`);
       } else {
-        warn("Content-Security-Policy could be tighter", `CSP ${cspIssues.join("; ")}.`);
+        warn("Content-Security-Policy could be tighter", `CSP ${cspIssues.join("; ")} (Quality: ${cspQualityScore}/100).`);
       }
     } else {
       cspStrict = !!cspEnforced;
+      const extras = [
+        hasSafeObjectSrc ? "object-src restricted" : null,
+        hasSafeFormAction ? "form-action restricted" : null,
+        hasUpgradeInsecure ? "upgrade-insecure-requests" : null,
+      ].filter(Boolean);
       pass(
-        "Content-Security-Policy configured",
+        `Content-Security-Policy configured (Quality: ${cspQualityScore}/100)`,
         hasNonceOrHashOrStrictDynamic
-          ? "Enforced CSP with nonce/hash/'strict-dynamic' script protection."
-          : "Enforced Content-Security-Policy header present without unsafe script directives."
+          ? `Enforced CSP with nonce/hash/'strict-dynamic' script protection${extras.length ? ` (${extras.join(", ")})` : ""}.`
+          : `Enforced Content-Security-Policy header present without unsafe script directives${extras.length ? ` (${extras.join(", ")})` : ""}.`
       );
     }
   }
@@ -839,6 +971,36 @@ export function analyzeSecurityHeaders(
     pass("COOP configured", `Cross-Origin-Opener-Policy: ${coopRaw}.`);
   } else {
     warn("Invalid Cross-Origin-Opener-Policy", `Unrecognized COOP value "${coopRaw}".`);
+  }
+
+  // 6b. COEP (Cross-Origin-Embedder-Policy)
+  const coepRaw = (headers["cross-origin-embedder-policy"] || "").trim().toLowerCase();
+  let coepEffective = false;
+  if (!coepRaw) {
+    pass("COEP not set (optional)", "Cross-Origin-Embedder-Policy is optional; setting require-corp or credentialless enables cross-origin isolation.");
+  } else if (coepRaw === "require-corp" || coepRaw === "credentialless") {
+    coepEffective = true;
+    pass("COEP configured", `Cross-Origin-Embedder-Policy: ${coepRaw} enables cross-origin isolation.`);
+  } else if (coepRaw === "unsafe-none") {
+    coepEffective = false;
+    pass("COEP set to unsafe-none", "Cross-Origin-Embedder-Policy: unsafe-none (default browser behavior).");
+  } else {
+    warn("Invalid Cross-Origin-Embedder-Policy", `Unrecognized COEP value "${coepRaw}". Valid values are require-corp or credentialless.`);
+  }
+
+  // 6c. CORP (Cross-Origin-Resource-Policy)
+  const corpRaw = (headers["cross-origin-resource-policy"] || "").trim().toLowerCase();
+  let corpEffective = false;
+  if (!corpRaw) {
+    pass("CORP not set (optional)", "Cross-Origin-Resource-Policy is optional; setting same-origin or same-site blocks cross-origin resource embedding.");
+  } else if (corpRaw === "same-origin" || corpRaw === "same-site") {
+    corpEffective = true;
+    pass("CORP configured", `Cross-Origin-Resource-Policy: ${corpRaw} protects against cross-origin resource leakage.`);
+  } else if (corpRaw === "cross-origin") {
+    corpEffective = false;
+    pass("CORP set to cross-origin", "Cross-Origin-Resource-Policy: cross-origin permits cross-origin embedding (expected for public CDN assets).");
+  } else {
+    warn("Invalid Cross-Origin-Resource-Policy", `Unrecognized CORP value "${corpRaw}". Valid values are same-origin, same-site, or cross-origin.`);
   }
 
   // 7. Permissions-Policy
@@ -974,35 +1136,55 @@ export function analyzeSecurityHeaders(
   }
 
   let score = 10;
+  let hasCriticalExposure = false;
   for (const f of findings) {
-    if (f.status === "fail") score -= 2.5;
-    else if (f.status === "warn" || f.status === "warning") score -= 1.0;
+    if (f.status === "fail") {
+      score -= 2.5;
+      if (/critical cors|wildcard origin with credentials|sensitive authenticated page/i.test(f.label)) {
+        hasCriticalExposure = true;
+      }
+    } else if (f.status === "warn" || f.status === "warning") {
+      score -= 1.0;
+    }
   }
   score = Math.max(0, Math.min(10, Math.round(score * 10) / 10));
+
+  const metrics: SecurityHeadersAnalysis["metrics"] = {
+    hasHsts,
+    hstsMaxAge,
+    hstsIncludeSubDomains,
+    hstsPreload,
+    hstsPreloadReady,
+    hasCsp,
+    cspStrict,
+    cspHasFrameAncestors,
+    cspQualityScore,
+    cspQualityNotes,
+    hasXFrameOptions,
+    xFrameOptionsValid,
+    hasNosniff,
+    nosniffValid,
+    referrerPolicy: rpRaw || null,
+    referrerPolicyValid,
+    coopEffective,
+    coepEffective,
+    corpEffective,
+    corpValue: corpRaw || null,
+    permissionsPolicyUnsafeWildcards,
+    serverVersionDisclosed,
+    poweredByVersionDisclosed,
+    corsWildcardPublicHtml,
+    cacheControlPublicOnSensitivePage,
+    cachingDirectives,
+  };
+
+  const grade = computeSecurityHeadersGrade({ score, metrics }, { isHttps, hasCriticalExposure });
 
   return {
     findings,
     score,
-    metrics: {
-      hasHsts,
-      hstsMaxAge,
-      hasCsp,
-      cspStrict,
-      cspHasFrameAncestors,
-      hasXFrameOptions,
-      xFrameOptionsValid,
-      hasNosniff,
-      nosniffValid,
-      referrerPolicy: rpRaw || null,
-      referrerPolicyValid,
-      coopEffective,
-      permissionsPolicyUnsafeWildcards,
-      serverVersionDisclosed,
-      poweredByVersionDisclosed,
-      corsWildcardPublicHtml,
-      cacheControlPublicOnSensitivePage,
-      cachingDirectives,
-    },
+    grade,
+    metrics,
   };
 }
 
@@ -1285,6 +1467,8 @@ export function deriveCategoriesAndOverall(input: {
   if (htmlAnalysis.mixedContentUrls.length > 0 && snapshot.finalUrl.startsWith("https://")) uiuxScore -= 1.8;
   const a11yModVal = modScore("accessibility");
   if (a11yModVal !== null) uiuxScore = (uiuxScore + a11yModVal) / 2;
+  const htmlPerfModVal = modScore("html-performance");
+  if (htmlPerfModVal !== null) uiuxScore = uiuxScore * 0.88 + htmlPerfModVal * 0.12;
   if (htmlAnalysis.formsCount > 0 && htmlAnalysis.formFieldsUnlabeled > 0) {
     uiuxScore -= Math.min(1.8, htmlAnalysis.formFieldsUnlabeled * 0.5);
   }
@@ -1696,7 +1880,13 @@ export async function runAudit(
       snapshot.finalUrl,
       snapshot.headers,
       robotsTxt,
-      technicalBundle.auxiliary
+      technicalBundle.auxiliary,
+      {
+        htmlSizeBytes: snapshot.htmlSizeBytes ?? Buffer.byteLength(html, "utf8"),
+        contentEncoding: snapshot.contentEncoding ?? snapshot.headers["content-encoding"] ?? null,
+        transferEncoding: snapshot.transferEncoding ?? snapshot.headers["transfer-encoding"] ?? null,
+        altSvc: snapshot.altSvc ?? snapshot.headers["alt-svc"] ?? null,
+      }
     );
 
     const pageSpeedMod = includePageSpeed && pageSpeed.attempted ? buildPageSpeedModule(pageSpeed) : null;
@@ -1795,6 +1985,7 @@ export async function runAudit(
       categories,
       fixes,
       crawlMode,
+      securityGrade: securityBundle.secHeaders.grade,
       xPost: promo.xPost,
       linkedinPost: promo.linkedinPost,
       siteContext: {

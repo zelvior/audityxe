@@ -1,4 +1,4 @@
-import { AuditModule, AuditResult, CategoryKey, CategoryScore, CheckFinding, FixItem } from "./types";
+import { AuditModule, AuditResult, CategoryKey, CategoryScore, CheckFinding, FixItem, SecurityGrade } from "./types";
 import { detectSiteContext, SiteContext } from "./site-context";
 import { SsrfBlockedError } from "./url-safety";
 export interface FetchSnapshot {
@@ -23,6 +23,10 @@ export interface FetchSnapshot {
     httpsDowngradeDetected: boolean;
     redirectLoopDetected: boolean;
     cookiesOmittedPossiblyBotGated: boolean;
+    htmlSizeBytes?: number;
+    contentEncoding?: string | null;
+    transferEncoding?: string | null;
+    altSvc?: string | null;
     error?: string;
 }
 export interface CategoryCheckResult {
@@ -80,12 +84,18 @@ export declare function computeReadability(text: string): HtmlContentAnalysis["r
 export interface SecurityHeadersAnalysis {
     findings: CheckFinding[];
     score: number;
+    grade: SecurityGrade;
     metrics: {
         hasHsts: boolean;
         hstsMaxAge: number | null;
+        hstsIncludeSubDomains: boolean;
+        hstsPreload: boolean;
+        hstsPreloadReady: boolean;
         hasCsp: boolean;
         cspStrict: boolean;
         cspHasFrameAncestors: boolean;
+        cspQualityScore: number | null;
+        cspQualityNotes: string[];
         hasXFrameOptions: boolean;
         xFrameOptionsValid: boolean;
         hasNosniff: boolean;
@@ -93,6 +103,9 @@ export interface SecurityHeadersAnalysis {
         referrerPolicy: string | null;
         referrerPolicyValid: boolean;
         coopEffective: boolean;
+        coepEffective: boolean;
+        corpEffective: boolean;
+        corpValue: string | null;
         permissionsPolicyUnsafeWildcards: string[];
         serverVersionDisclosed: string | null;
         poweredByVersionDisclosed: string | null;
@@ -101,6 +114,14 @@ export interface SecurityHeadersAnalysis {
         cachingDirectives: string[];
     };
 }
+/**
+ * Deterministic A+ to F security header grade derived strictly from verified
+ * response headers, HTTPS status, CORS posture, and cache safety.
+ */
+export declare function computeSecurityHeadersGrade(analysis: Pick<SecurityHeadersAnalysis, "score" | "metrics">, options: {
+    isHttps: boolean;
+    hasCriticalExposure?: boolean;
+}): SecurityGrade;
 export declare function analyzeSecurityHeaders(headers: Record<string, string>, finalUrl: string, html: string, siteContext?: SiteContext, corsProbe?: {
     originReflected: boolean;
     reflectWithCredentials: boolean;

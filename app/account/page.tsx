@@ -6,6 +6,7 @@ import Link from "next/link";
 import { ArrowLeft, LogOut, Loader2, Zap, Mail, ShieldCheck, RefreshCw, BadgeCheck, Settings as SettingsIcon, Tag, LayoutDashboard } from "lucide-react";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
+import MySitesHistory from "@/components/MySitesHistory";
 import { useAuth } from "@/context/AuthContext";
 import { PLANS, PlanId } from "@/lib/plans";
 import { fetchJson } from "@/lib/fetch-json";
@@ -283,10 +284,13 @@ function AccountPageInner() {
             {redeemSuccess && <p className="text-xs text-emerald mt-2">{redeemSuccess}</p>}
           </div>
 
+          <MySitesHistory getToken={getToken} isVerified={Boolean(user.emailVerified)} />
+
           <p className="text-xs text-text-secondary/70 mb-5 px-1">
-            Audits aren't stored on our servers after they run — each result exists only in your
-            browser, for your privacy. Use the copy/export/share buttons on a result to keep a
-            copy for yourself.
+            Raw HTML, headers, and screenshots are never retained on our servers — full audit
+            reports live in your browser. When signed in and verified, Audityxe stores a compact
+            score &amp; grade summary per audited domain in your account so you can track trends
+            across re-audits above.
           </p>
 
           {/* Only shown to accounts on the ADMIN_EMAILS allowlist — this

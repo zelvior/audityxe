@@ -8,7 +8,7 @@ on:
 
 jobs:
   app:
-    name: Website (typecheck, lint, build)
+    name: Website (typecheck, lint, build, SEO verify)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -32,9 +32,36 @@ jobs:
           NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: ci-placeholder.appspot.com
           NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: "000000000000"
           NEXT_PUBLIC_FIREBASE_APP_ID: "1:000000000000:web:0000000000000000000000"
+      - run: npx tsx scripts/verify-seo.ts
+
+  tests:
+    name: Test Suite (Audit Engine, CLI, Security, Workflow & OG)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Build CLI binary (required for CLI & Action integration tests)
+        working-directory: cli
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+      - name: Run full test suite
+        run: npm test
+        env:
+          ABUSE_HASH_SECRET: ci-test-secret-only
+          NEXT_PUBLIC_FIREBASE_API_KEY: ci-placeholder
+          NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN: ci-placeholder.firebaseapp.com
+          NEXT_PUBLIC_FIREBASE_PROJECT_ID: ci-placeholder
+          NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET: ci-placeholder.appspot.com
+          NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID: "000000000000"
+          NEXT_PUBLIC_FIREBASE_APP_ID: "1:000000000000:web:0000000000000000000000"
 
   cli:
-    name: CLI package (build)
+    name: CLI package (build & smoke test)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -48,6 +75,8 @@ jobs:
           cache-dependency-path: cli/package-lock.json
       - run: npm ci
       - run: npm run build
+      - run: node ./dist/bin/audityxe.js --version
+      - run: node ./dist/bin/audityxe.js --help
 
   vscode-extension:
     name: VS Code extension (build)

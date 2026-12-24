@@ -554,6 +554,16 @@ async function buildEmailAuthModule(hostname) {
         emailAuth.dmarcRecordCount === 1 &&
         (emailAuth.dmarcPolicy === "reject" || emailAuth.dmarcPolicy === "quarantine") &&
         emailAuth.dmarcPolicyPct !== 0;
+    // --- Null MX (RFC 7505) ---
+    if (emailAuth.hasNullMx) {
+        findings.push({
+            label: "Null MX declared (0 .)",
+            status: "pass",
+            detail: `${emailAuth.checkedDomain} publishes a Null MX record (priority 0, exchange "."), explicitly stating it does not accept email (RFC 7505).`,
+            evidence: "MX 0 .",
+            confidence: "high",
+        });
+    }
     // --- SPF ---
     if (emailAuth.txtLookupFailed) {
         findings.push({
@@ -707,6 +717,26 @@ async function buildEmailAuthModule(hostname) {
             confidence: "high",
         });
     }
+    // --- DMARC rua/ruf mailto syntax (RFC 7489) ---
+    if (emailAuth.dmarcRuaSyntaxValid === false) {
+        findings.push({
+            label: "Malformed DMARC reporting URI (rua/ruf)",
+            status: "fail",
+            severity: "medium",
+            detail: emailAuth.dmarcRuaError || "DMARC rua/ruf tag does not use valid mailto: URI syntax.",
+            evidence: emailAuth.dmarcRecord,
+            confidence: "high",
+        });
+    }
+    else if (emailAuth.dmarcRuaSyntaxValid === true) {
+        findings.push({
+            label: "DMARC aggregate reporting (rua) syntax valid",
+            status: "pass",
+            detail: "DMARC rua/ruf reporting address follows RFC 7489 mailto: URI syntax.",
+            evidence: emailAuth.dmarcRecord,
+            confidence: "high",
+        });
+    }
     // --- DKIM ---
     if (emailAuth.hasDkimOnAnyCommonSelector) {
         findings.push({
@@ -749,8 +779,169 @@ async function buildEmailAuthModule(hostname) {
             unverifiable: true,
         });
     }
+    // --- MTA-STS (RFC 8461) ---
+    if (emailAuth.mtaStsLookupFailed) {
+        findings.push({
+            label: "MTA-STS lookup unverifiable",
+            status: "warn",
+            severity: "low",
+            detail: `DNS lookup for _mta-sts.${emailAuth.checkedDomain} timed out.`,
+            evidence: `_mta-sts.${emailAuth.checkedDomain}`,
+            confidence: null,
+            unverifiable: true,
+        });
+    }
+    else if (emailAuth.hasMtaStsDns) {
+        if (emailAuth.mtaStsTxtValid === false) {
+            findings.push({
+                label: "MTA-STS record or policy invalid",
+                status: "warn",
+                severity: "medium",
+                detail: `An MTA-STS record was found at _mta-sts.${emailAuth.checkedDomain}, but the DNS id or /.well-known/mta-sts.txt policy failed RFC 8461 validation.`,
+                evidence: `_mta-sts.${emailAuth.checkedDomain} (id=${emailAuth.mtaStsId ?? "missing"}, mode=${emailAuth.mtaStsMode ?? "missing"})`,
+                confidence: "high",
+            });
+        }
+        else if (emailAuth.mtaStsMode === "enforce") {
+            findings.push({
+                label: "MTA-STS enforced (mode=enforce)",
+                status: "pass",
+                detail: `MTA-STS policy published and enforcing opportunistic-to-strict TLS for inbound mail to ${emailAuth.checkedDomain}.`,
+                evidence: `mode=enforce, id=${emailAuth.mtaStsId}`,
+                confidence: "high",
+            });
+        }
+        else {
+            findings.push({
+                label: `MTA-STS published (${emailAuth.mtaStsMode ? `mode=${emailAuth.mtaStsMode}` : "DNS present"})`,
+                status: "pass",
+                severity: "low",
+                detail: `MTA-STS DNS record found at _mta-sts.${emailAuth.checkedDomain}${emailAuth.mtaStsMode === "testing" ? " in testing mode" : ""}.`,
+                evidence: emailAuth.mtaStsMode ? `mode=${emailAuth.mtaStsMode}` : `_mta-sts.${emailAuth.checkedDomain}`,
+                confidence: emailAuth.mtaStsMode ? "high" : null,
+                unverifiable: !emailAuth.mtaStsMode,
+            });
+        }
+    }
+    else {
+        findings.push({
+            label: "MTA-STS not configured (optional hardening)",
+            status: "pass",
+            severity: "low",
+            detail: `No _mta-sts.${emailAuth.checkedDomain} record found. Optional RFC 8461 MTA-STS prevents TLS downgrade attacks on inbound email.`,
+            evidence: `ENODATA: _mta-sts.${emailAuth.checkedDomain}`,
+            confidence: "high",
+        });
+    }
+    // --- TLS-RPT (RFC 8460) ---
+    if (emailAuth.tlsRptLookupFailed) {
+        findings.push({
+            label: "TLS-RPT lookup unverifiable",
+            status: "warn",
+            severity: "low",
+            detail: `DNS lookup for _smtp._tls.${emailAuth.checkedDomain} timed out.`,
+            evidence: `_smtp._tls.${emailAuth.checkedDomain}`,
+            confidence: null,
+            unverifiable: true,
+        });
+    }
+    else if (emailAuth.hasTlsRpt) {
+        if (emailAuth.tlsRptSyntaxValid === false) {
+            findings.push({
+                label: "Malformed TLS-RPT record",
+                status: "warn",
+                severity: "medium",
+                detail: `TLS-RPT record at _smtp._tls.${emailAuth.checkedDomain} is missing a valid v=TLSRPTv1 and mailto:/https: rua= destination.`,
+                evidence: emailAuth.tlsRptRua || `_smtp._tls.${emailAuth.checkedDomain}`,
+                confidence: "high",
+            });
+        }
+        else {
+            findings.push({
+                label: "SMTP TLS Reporting (TLS-RPT) configured",
+                status: "pass",
+                detail: `Valid RFC 8460 TLS-RPT reporting endpoint published (${emailAuth.tlsRptRua}).`,
+                evidence: emailAuth.tlsRptRua,
+                confidence: "high",
+            });
+        }
+    }
+    else {
+        findings.push({
+            label: "TLS-RPT not configured (optional hardening)",
+            status: "pass",
+            severity: "low",
+            detail: `No _smtp._tls.${emailAuth.checkedDomain} record found. Optional RFC 8460 TLS-RPT reports mail delivery TLS failures.`,
+            evidence: `ENODATA: _smtp._tls.${emailAuth.checkedDomain}`,
+            confidence: "high",
+        });
+    }
+    // --- BIMI (default._bimi.<domain> + live SVG Tiny PS check) ---
+    if (emailAuth.bimiLookupFailed) {
+        findings.push({
+            label: "BIMI lookup unverifiable",
+            status: "warn",
+            severity: "low",
+            detail: `DNS lookup for default._bimi.${emailAuth.checkedDomain} timed out.`,
+            evidence: `default._bimi.${emailAuth.checkedDomain}`,
+            confidence: null,
+            unverifiable: true,
+        });
+    }
+    else if (emailAuth.hasBimi) {
+        if (!emailAuth.bimiSvgUrl) {
+            findings.push({
+                label: "BIMI record missing HTTPS SVG URL (l=)",
+                status: "warn",
+                severity: "medium",
+                detail: `BIMI record published at default._bimi.${emailAuth.checkedDomain}, but lacks a valid HTTPS l=...svg logo URL.`,
+                evidence: emailAuth.bimiRecord,
+                confidence: "high",
+            });
+        }
+        else if (emailAuth.bimiSvgAccessible === false || emailAuth.bimiSvgValid === false) {
+            findings.push({
+                label: "BIMI logo failed SVG Tiny PS validation",
+                status: "warn",
+                severity: "medium",
+                detail: `BIMI logo (${emailAuth.bimiSvgUrl}) failed verification: ${emailAuth.bimiSvgErrors.slice(0, 3).join("; ") || "inaccessible or invalid SVG"}.`,
+                evidence: emailAuth.bimiSvgUrl,
+                confidence: "high",
+            });
+        }
+        else if (emailAuth.bimiSvgValid === true) {
+            findings.push({
+                label: "BIMI configured with valid SVG Tiny PS logo",
+                status: "pass",
+                detail: `BIMI DNS record published at default._bimi.${emailAuth.checkedDomain} and live SVG Tiny PS logo passed validation.`,
+                evidence: emailAuth.bimiSvgUrl,
+                confidence: "high",
+            });
+        }
+        else {
+            findings.push({
+                label: "BIMI DNS record published (SVG fetch unverifiable)",
+                status: "pass",
+                severity: "low",
+                detail: `BIMI record found at default._bimi.${emailAuth.checkedDomain} (${emailAuth.bimiSvgUrl}), but the live SVG fetch timed out.`,
+                evidence: emailAuth.bimiSvgUrl,
+                confidence: null,
+                unverifiable: true,
+            });
+        }
+    }
+    else {
+        findings.push({
+            label: "BIMI not configured (optional inbox logo)",
+            status: "pass",
+            severity: "low",
+            detail: `No default._bimi.${emailAuth.checkedDomain} record found. Optional BIMI displays a verified brand logo in supported email clients.`,
+            evidence: `ENODATA: default._bimi.${emailAuth.checkedDomain}`,
+            confidence: "high",
+        });
+    }
     return {
-        module: buildModule("email-auth", "Email Authentication (SPF/DMARC/DKIM)", `SPF, DMARC, and common DKIM selector audit for ${emailAuth.checkedDomain}.`, findings),
+        module: buildModule("email-auth", "Email Authentication (SPF/DMARC/DKIM)", `SPF, DMARC, DKIM, MTA-STS, TLS-RPT, and BIMI audit for ${emailAuth.checkedDomain}.`, findings),
         emailAuth,
     };
 }
@@ -819,8 +1010,8 @@ async function buildSecurityModule(snapshot, siteContext, corsProbe, allowLocal 
         });
     }
     const summary = sensitivePaths.exposedPaths.length > 0 || httpMethods.traceVulnerable
-        ? "Critical security issue detected — review findings immediately."
-        : "HTTP security headers, CORS behavior, cookies, redirects, HTTP methods, and sensitive path exposure.";
+        ? `Security Grade ${secHeaders.grade} — critical security issue detected; review findings immediately.`
+        : `Security Grade ${secHeaders.grade}${secHeaders.metrics.cspQualityScore !== null ? ` · CSP Quality ${secHeaders.metrics.cspQualityScore}/100` : ""} — HTTP security headers, CORS, cookies, redirects, methods, and sensitive path exposure.`;
     return {
         module: buildModule("security-posture", "Web Security Posture", summary, findings),
         secHeaders,
@@ -870,9 +1061,9 @@ function evaluateAiCrawlersInRobotsTxt(robotsTxt) {
         blocksAllStar: ev.looksLikeValidRobotsTxt ? ev.blocksAllCrawlersForStar : false,
     };
 }
-function buildDeepSignalModules(html, finalUrl, headers, robotsTxt, auxiliary) {
+function buildDeepSignalModules(html, finalUrl, headers, robotsTxt, auxiliary, responseMeta) {
     const xRobots = headers["x-robots-tag"] || null;
-    const signals = (0, deep_signals_1.extractDeepSignals)(html, headers["server"] || null, xRobots, finalUrl);
+    const signals = (0, deep_signals_1.extractDeepSignals)(html, headers["server"] || null, xRobots, finalUrl, responseMeta);
     const htmlAnalysis = (0, analyze_1.analyzeHtmlStructureAndContent)(html, xRobots);
     const siteCtx = (0, site_context_1.detectSiteContext)(finalUrl, html, new URL(finalUrl).pathname === "/");
     const robotsAiCrawlers = evaluateAiCrawlersInRobotsTxt(robotsTxt);
@@ -1098,7 +1289,77 @@ function buildDeepSignalModules(html, finalUrl, headers, robotsTxt, auxiliary) {
             confidence: a11y.hasExternalStylesheets ? "low" : "medium",
         });
     }
-    modules.push(buildModule("accessibility", "Accessibility & Semantic HTML", "Alt attributes, form labels, heading hierarchy, language declaration, and keyboard accessibility.", a11yFindings));
+    // ── WCAG 2.2 Static DOM Quick-Wins
+    if (a11y.ariaTypoIssues.length > 0) {
+        a11yFindings.push({
+            label: `Invalid or misspelled aria-* attribute(s) (${a11y.ariaTypoIssues.length})`,
+            status: "fail",
+            severity: "medium",
+            detail: `Detected invalid ARIA attribute(s) that break assistive technologies: ${a11y.ariaTypoIssues.join(", ")} (WCAG 4.1.2).`,
+            evidence: a11y.ariaTypoIssues.join(", "),
+            confidence: "high",
+        });
+    }
+    if (a11y.duplicateIdCount > 0) {
+        a11yFindings.push({
+            label: `Duplicate HTML id attribute(s) (${a11y.duplicateIdCount})`,
+            status: "warn",
+            severity: "medium",
+            detail: `Found ${a11y.duplicateIdCount} id value(s) used on multiple elements (${a11y.duplicateIds.slice(0, 5).join(", ")}), which breaks label associations and ARIA references (WCAG 4.1.1).`,
+            evidence: a11y.duplicateIds.slice(0, 6).join(", "),
+            confidence: "high",
+        });
+    }
+    if (!a11y.hasMainLandmark && !htmlAnalysis.isJsRenderedShell && signals.htmlStructure.totalElementCount >= 15) {
+        a11yFindings.push({
+            label: "Missing <main> landmark",
+            status: "warn",
+            severity: "medium",
+            detail: "Page does not declare a <main> element or role=\"main\" landmark for assistive-technology navigation (WCAG 1.3.1).",
+            evidence: "No <main> or [role=\"main\"]",
+            confidence: "high",
+        });
+    }
+    if (a11y.emptyHeadingCount > 0) {
+        a11yFindings.push({
+            label: `${a11y.emptyHeadingCount} empty heading element(s)`,
+            status: "warn",
+            severity: "medium",
+            detail: `Found ${a11y.emptyHeadingCount} heading tag(s) with no visible text or accessible label, confusing screen-reader heading outlines (WCAG 2.4.6).`,
+            evidence: `${a11y.emptyHeadingCount} empty headings`,
+            confidence: "high",
+        });
+    }
+    if (a11y.javascriptVoidLinkCount > 0) {
+        a11yFindings.push({
+            label: `${a11y.javascriptVoidLinkCount} javascript:void(0) link(s)`,
+            status: "warn",
+            severity: "low",
+            detail: `Found ${a11y.javascriptVoidLinkCount} anchor link(s) using javascript:void(0) href — use a real <button> for interactive actions.`,
+            evidence: `${a11y.javascriptVoidLinkCount} links`,
+            confidence: "high",
+        });
+    }
+    if (a11y.missingAutocompleteCount > 0) {
+        a11yFindings.push({
+            label: `${a11y.missingAutocompleteCount} identity/login field(s) missing autocomplete`,
+            status: "warn",
+            severity: "medium",
+            detail: `Form input(s) (${a11y.missingAutocompleteFields.join(", ")}) lack standard HTML autocomplete tokens (WCAG 1.3.5 Identify Input Purpose).`,
+            evidence: a11y.missingAutocompleteFields.join(", "),
+            confidence: "high",
+        });
+    }
+    else if (a11y.totalFormInputs > 0) {
+        a11yFindings.push({
+            label: "Form identity fields use autocomplete attributes",
+            status: "pass",
+            detail: "Login and identity inputs provide valid autocomplete tokens (WCAG 1.3.5).",
+            evidence: "autocomplete verified",
+            confidence: "high",
+        });
+    }
+    modules.push(buildModule("accessibility", "Accessibility & Semantic HTML", "Alt attributes, form labels, heading hierarchy, WCAG 2.2 DOM checks, and keyboard accessibility.", a11yFindings));
     // ── Mobile Readiness Module
     const mobFindings = [];
     const mob = signals.mobile;
@@ -1205,7 +1466,175 @@ function buildDeepSignalModules(html, finalUrl, headers, robotsTxt, auxiliary) {
             confidence: "high",
         });
     }
-    modules.push(buildModule("social-meta", "Social Preview & Meta Tags", "Open Graph, Twitter Card, canonical URL, and meta tag completeness.", smFindings));
+    // SEO v2: Canonical vs og:url mismatch
+    const seoAdv = signals.seoAdvanced;
+    if (seoAdv.canonicalVsOgUrlMismatch) {
+        smFindings.push({
+            label: "Canonical URL and og:url mismatch",
+            status: "warn",
+            severity: "medium",
+            detail: `<link rel="canonical"> (${seoAdv.canonicalUrl}) and <meta property="og:url"> (${seoAdv.ogUrl}) point to different URLs, diluting social shares and canonical signals.`,
+            evidence: `canonical=${seoAdv.canonicalUrl} vs og:url=${seoAdv.ogUrl}`,
+            confidence: "high",
+        });
+    }
+    else if (seoAdv.canonicalUrl && seoAdv.ogUrl) {
+        smFindings.push({
+            label: "Canonical URL and og:url aligned",
+            status: "pass",
+            detail: "Both canonical link and og:url reference the same canonical target.",
+            evidence: seoAdv.canonicalUrl,
+            confidence: "high",
+        });
+    }
+    // SEO v2: hreflang validation
+    if (seoAdv.hreflangCount > 0) {
+        if (seoAdv.hreflangIssues.length > 0) {
+            smFindings.push({
+                label: `hreflang validation issue(s) (${seoAdv.hreflangIssues.length})`,
+                status: "warn",
+                severity: "medium",
+                detail: seoAdv.hreflangIssues.join("; ") + ".",
+                evidence: seoAdv.hreflangIssues.join(" | "),
+                confidence: "high",
+            });
+        }
+        else {
+            smFindings.push({
+                label: `hreflang cluster valid (${seoAdv.hreflangCount} alternate link(s))`,
+                status: "pass",
+                detail: `All ${seoAdv.hreflangCount} hreflang annotations use valid ISO-639-1 codes, absolute URLs${seoAdv.hreflangHasXDefault ? ", and x-default" : ""}.`,
+                evidence: `${seoAdv.hreflangCount} hreflang links`,
+                confidence: "high",
+            });
+        }
+    }
+    // SEO v2: RSS / Atom feed autodiscovery
+    if (seoAdv.feedAutodiscoveryUrls.length > 0) {
+        smFindings.push({
+            label: `RSS/Atom feed autodiscovered (${seoAdv.feedAutodiscoveryUrls.length})`,
+            status: "pass",
+            detail: `Autodiscovery link present (${seoAdv.feedAutodiscoveryUrls.map((f) => `${f.type}: ${f.url}`).join(", ")}).`,
+            evidence: seoAdv.feedAutodiscoveryUrls[0].url,
+            confidence: "high",
+        });
+    }
+    modules.push(buildModule("social-meta", "Social Preview & Meta Tags", "Open Graph, Twitter Card, canonical URL, hreflang, feeds, and meta tag completeness.", smFindings));
+    // ── HTML Performance & Delivery Hygiene Module (Zero-API)
+    const hpFindings = [];
+    const hp = signals.htmlPerformance;
+    if (hp.renderBlockingHeadScripts.length > 0) {
+        hpFindings.push({
+            label: `${hp.renderBlockingHeadScripts.length} render-blocking <script> tag(s) in <head>`,
+            status: "warn",
+            severity: hp.renderBlockingHeadScripts.length >= 2 ? "high" : "medium",
+            detail: `Found ${hp.renderBlockingHeadScripts.length} synchronous <script src> in <head> without defer, async, or type="module": ${hp.renderBlockingHeadScripts.slice(0, 3).join(", ")}.`,
+            evidence: hp.renderBlockingHeadScripts.slice(0, 3).join(", "),
+            confidence: "high",
+        });
+    }
+    else {
+        hpFindings.push({
+            label: "No render-blocking scripts in <head>",
+            status: "pass",
+            detail: "All external <head> scripts use defer, async, or type=\"module\".",
+            evidence: "0 render-blocking head scripts",
+            confidence: "high",
+        });
+    }
+    if (hp.heroImgMissingFetchPriority > 0) {
+        hpFindings.push({
+            label: `Hero/above-the-fold image missing fetchpriority="high" (${hp.heroImgMissingFetchPriority})`,
+            status: "warn",
+            severity: "low",
+            detail: `Above-the-fold image(s) (${hp.heroImgMissingFetchPrioritySamples.join(", ")}) lack fetchpriority="high", which can delay LCP discovery.`,
+            evidence: hp.heroImgMissingFetchPrioritySamples.join(", "),
+            confidence: "medium",
+        });
+    }
+    else if (hp.heroImgCount > 0) {
+        hpFindings.push({
+            label: "Above-the-fold hero image prioritized (fetchpriority=\"high\")",
+            status: "pass",
+            detail: "Hero image(s) declare fetchpriority=\"high\" for faster LCP loading.",
+            evidence: `${hp.heroImgCount} hero image(s)`,
+            confidence: "high",
+        });
+    }
+    if (hp.excessivePreloads) {
+        hpFindings.push({
+            label: `Excessive <link rel="preload"> hints (${hp.preloadCount})`,
+            status: "warn",
+            severity: "low",
+            detail: `Found ${hp.preloadCount} preload hints (>4 recommended). Excessive preloading competes with critical LCP resources.`,
+            evidence: `${hp.preloadCount} preload links`,
+            confidence: "high",
+        });
+    }
+    else if (hp.preloadCount > 0) {
+        hpFindings.push({
+            label: `Preload hints well-scoped (${hp.preloadCount})`,
+            status: "pass",
+            detail: `${hp.preloadCount} <link rel="preload"> hint(s) declared.`,
+            evidence: `${hp.preloadCount} preload links`,
+            confidence: "high",
+        });
+    }
+    if (hp.fontDisplaySwapChecked) {
+        if (hp.googleFontsMissingDisplaySwap > 0 || hp.inlineFontFaceMissingDisplaySwap > 0) {
+            const parts = [];
+            if (hp.googleFontsMissingDisplaySwap > 0)
+                parts.push(`${hp.googleFontsMissingDisplaySwap} Google Fonts link(s) missing display=swap`);
+            if (hp.inlineFontFaceMissingDisplaySwap > 0)
+                parts.push(`${hp.inlineFontFaceMissingDisplaySwap} @font-face rule(s) missing font-display: swap`);
+            hpFindings.push({
+                label: "Font loading missing font-display: swap",
+                status: "warn",
+                severity: "low",
+                detail: `${parts.join("; ")}. Without font-display: swap, text can remain invisible (FOIT) while webfonts download.`,
+                evidence: parts.join("; "),
+                confidence: "high",
+            });
+        }
+        else {
+            hpFindings.push({
+                label: "Webfont display swap configured",
+                status: "pass",
+                detail: "Detected webfont declarations use font-display: swap.",
+                evidence: "font-display: swap",
+                confidence: "high",
+            });
+        }
+    }
+    if (hp.isCompressed === true) {
+        hpFindings.push({
+            label: `Transfer compression active (${hp.contentEncoding || hp.transferEncoding})`,
+            status: "pass",
+            detail: `HTML response is compressed (${hp.contentEncoding || hp.transferEncoding}).`,
+            evidence: `Content-Encoding: ${hp.contentEncoding || hp.transferEncoding}`,
+            confidence: "high",
+        });
+    }
+    else if (hp.isCompressed === false && (hp.htmlSizeBytes ?? 0) >= 1024) {
+        hpFindings.push({
+            label: "HTML response served uncompressed",
+            status: "warn",
+            severity: "medium",
+            detail: `HTML response (${hp.htmlSizeBytes} bytes) was delivered without Content-Encoding: br or gzip.`,
+            evidence: `bytes=${hp.htmlSizeBytes}, content-encoding=none`,
+            confidence: "high",
+        });
+    }
+    if (hp.supportsHttp3Hint) {
+        hpFindings.push({
+            label: "HTTP/3 advertised via Alt-Svc",
+            status: "pass",
+            detail: `Server advertises HTTP/3 support (${hp.altSvcHeader}).`,
+            evidence: hp.altSvcHeader,
+            confidence: "high",
+        });
+    }
+    modules.push(buildModule("html-performance", "HTML Performance & Delivery Hygiene", "Render-blocking head scripts, LCP fetchpriority, preload budget, font-display, transfer compression, and HTTP/3 hints.", hpFindings));
     // ── Tech Stack, SRI & Build Hygiene Module
     const vcFindings = [];
     const vc = signals.vibeCoded;
@@ -1629,6 +2058,37 @@ async function buildTechnicalAndSeoModules(finalUrl, html, htmlAnalysis, mode, a
             status: "pass",
             detail: 'A <link rel="canonical"> element is declared.',
             evidence: null,
+            confidence: "high",
+        });
+    }
+    const seoAdvTech = (0, deep_signals_1.extractDeepSignals)(html, null, null, finalUrl).seoAdvanced;
+    if (seoAdvTech.hreflangCount > 0) {
+        if (seoAdvTech.hreflangIssues.length > 0) {
+            findings.push({
+                label: `hreflang issues detected (${seoAdvTech.hreflangIssues.length})`,
+                status: "warn",
+                severity: "medium",
+                detail: seoAdvTech.hreflangIssues.join("; ") + ".",
+                evidence: seoAdvTech.hreflangIssues.join(" | "),
+                confidence: "high",
+            });
+        }
+        else {
+            findings.push({
+                label: `hreflang tags valid (${seoAdvTech.hreflangCount})`,
+                status: "pass",
+                detail: "International hreflang annotations use valid ISO-639-1 codes and absolute URLs.",
+                evidence: `${seoAdvTech.hreflangCount} hreflang link(s)`,
+                confidence: "high",
+            });
+        }
+    }
+    if (seoAdvTech.feedAutodiscoveryUrls.length > 0) {
+        findings.push({
+            label: "RSS/Atom feed autodiscovery present",
+            status: "pass",
+            detail: `Feed link declared: ${seoAdvTech.feedAutodiscoveryUrls.map((f) => f.url).join(", ")}.`,
+            evidence: seoAdvTech.feedAutodiscoveryUrls[0].url,
             confidence: "high",
         });
     }
