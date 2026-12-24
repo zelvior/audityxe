@@ -10,7 +10,7 @@ import { reportAbuse } from "@/lib/abuse/enforce";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 90;
+export const maxDuration = 180;
 
 function safeHostname(raw: string): string {
   try {

@@ -1,30 +1,5 @@
 import { PageSpeedSummary } from "./types";
 
-/**
- * Real browser-level auditing, done honestly: rather than bundling a
- * headless Chromium binary into a serverless function (fragile, slow
- * cold starts, and a real risk of silently failing in production —
- * exactly the kind of thing that shouldn't be shipped as if it works),
- * Audityxe calls Google's PageSpeed Insights API. This is not a
- * simulation: PSI actually launches real Chrome, renders the page, and
- * runs a full Lighthouse audit — the same engine Chrome DevTools uses —
- * on Google's infrastructure. It's free: usable with no API key at a
- * modest rate limit, or with a free (no billing required) API key from
- * Google Cloud Console for a much higher daily quota.
- *
- * If PSI is slow, rate-limited, or unavailable for a given request, the
- * rest of the audit still completes normally using Audityxe's own
- * signal-based checks — this is treated as an enhancement layer, never
- * a hard dependency.
- */
-
-// A real Lighthouse run through PageSpeed Insights commonly takes
-// 15-40s, and can run considerably longer for a slow or heavy page —
-// the previous 12s timeout was aborting completely normal runs, not
-// just genuinely stuck ones. 75s leaves real headroom for Lighthouse
-// itself while still fitting inside the route's 90s function ceiling
-// (see maxDuration in app/api/audit/route.ts) alongside everything
-// else the audit does in parallel.
 const PSI_TIMEOUT_MS = 75000;
 
 export const EMPTY_PAGESPEED_SUMMARY: PageSpeedSummary = {
@@ -35,6 +10,10 @@ export const EMPTY_PAGESPEED_SUMMARY: PageSpeedSummary = {
   accessibilityScore: null,
   bestPracticesScore: null,
   seoScore: null,
+  desktopPerformanceScore: null,
+  desktopAccessibilityScore: null,
+  desktopBestPracticesScore: null,
+  desktopSeoScore: null,
   coreWebVitals: { lcpMs: null, clsScore: null, tbtMs: null, fcpMs: null, speedIndexMs: null },
   topIssues: [],
   fieldData: { available: false, scope: null, lcpMs: null, clsScore: null, fcpMs: null, inpMs: null, overallCategory: null },
@@ -42,22 +21,24 @@ export const EMPTY_PAGESPEED_SUMMARY: PageSpeedSummary = {
   finalScreenshotDesktopDataUrl: null,
 };
 
-/** Pulls real-world Chrome User Experience Report (CrUX) data out of a
- * PSI response, when Google has enough field traffic to report it. This
- * is what "real-world"/field performance claims should be based on —
- * distinct from the lab-simulated coreWebVitals, which is one simulated
- * run on one device/network profile and can diverge a lot from what
- * actual visitors experience. Falls back from page-level to origin-level
- * data (PSI's own fallback), and is honestly reported as unavailable
- * rather than silently substituting lab data when there isn't enough
- * real traffic to report on this origin at all. */
-function extractFieldData(data: {
-  loadingExperience?: { metrics?: Record<string, { percentile?: number; category?: string }>; overall_category?: string };
-  originLoadingExperience?: { metrics?: Record<string, { percentile?: number; category?: string }>; overall_category?: string };
+type LoadingExperienceObj = {
+  metrics?: Record<string, { percentile?: number; category?: string }>;
+  overall_category?: string;
+};
+
+function hasRealMetrics(exp?: LoadingExperienceObj): boolean {
+  return !!exp?.metrics && typeof exp.metrics === "object" && Object.keys(exp.metrics).length > 0;
+}
+
+export function extractFieldData(data: {
+  loadingExperience?: LoadingExperienceObj;
+  originLoadingExperience?: LoadingExperienceObj;
 }): PageSpeedSummary["fieldData"] {
   const page = data.loadingExperience;
   const origin = data.originLoadingExperience;
-  const src = page?.metrics ? page : origin?.metrics ? origin : null;
+  // Fix: an empty `{}` on page.metrics is truthy in JS — require at least one key
+  // so originLoadingExperience fallback works properly.
+  const src = hasRealMetrics(page) ? page : hasRealMetrics(origin) ? origin : null;
   if (!src?.metrics) {
     return { available: false, scope: null, lcpMs: null, clsScore: null, fcpMs: null, inpMs: null, overallCategory: null };
   }
@@ -71,9 +52,6 @@ function extractFieldData(data: {
     available: true,
     scope: src === page ? "page" : "origin",
     lcpMs: metric("LARGEST_CONTENTFUL_PAINT_MS"),
-    // CrUX reports CLS scaled by 100 (e.g. 12 == 0.12) — normalize to the
-    // same 0-1 scale the lab audits.numericValue uses so callers don't
-    // have to know which source a value came from.
     clsScore: cls !== null ? cls / 100 : null,
     fcpMs: metric("FIRST_CONTENTFUL_PAINT_MS"),
     inpMs: metric("INTERACTION_TO_NEXT_PAINT"),
@@ -81,15 +59,6 @@ function extractFieldData(data: {
   };
 }
 
-/** Google's raw PSI error text is written for a browser-console
- * developer debugging their OWN project — it includes a live Google
- * Cloud Console URL with the project's internal numeric ID baked in
- * (e.g. "...console.developers.google.com/apis/api/...?project=123").
- * That's fine in a terminal, but showing a raw internal project number
- * and a deep Google Console link to every visitor of a public audit
- * report is neither useful to them nor something a site should be
- * exposing. This strips that out and keeps only the actual sentence
- * explaining what's wrong. */
 function sanitizePsiErrorMessage(raw: string): string {
   return raw
     .replace(/https?:\/\/\S+/g, "")
@@ -99,23 +68,34 @@ function sanitizePsiErrorMessage(raw: string): string {
 }
 
 function extractBestScreenshot(audits: Record<string, unknown>): string | null {
-  // Lighthouse captures two different screenshots per run:
-  //   - "final-screenshot": a small thumbnail (Lighthouse caps it at a
-  //     low max width, ~960px, with fairly aggressive JPEG compression)
-  //     meant only for a quick visual in its own report UI.
-  //   - "full-page-screenshot": a much higher-resolution capture of the
-  //     entire page at the real viewport's device pixel ratio, taken
-  //     for the report's element-highlighting overlays. Same Lighthouse
-  //     run, same zero extra cost/request — just a different audit in
-  //     the same response — and visibly sharper.
-  // Prefer the full-page one; fall back to final-screenshot only if a
-  // given run genuinely didn't produce it (e.g. certain failure modes).
   const fullPage = (audits["full-page-screenshot"] as { details?: { screenshot?: { data?: string } } } | undefined)
     ?.details?.screenshot?.data;
   if (typeof fullPage === "string" && fullPage.startsWith("data:image")) return fullPage;
 
   const final = (audits["final-screenshot"] as { details?: { data?: string } } | undefined)?.details?.data;
   return typeof final === "string" && final.startsWith("data:image") ? final : null;
+}
+
+const SCORED_LIGHTHOUSE_DISPLAY_MODES = new Set(["binary", "numeric", "metricSavings"]);
+
+export function extractLighthouseTopIssues(
+  audits: Record<string, { score?: number | null; scoreDisplayMode?: string; title?: string; description?: string }>
+): { id: string; title: string; description: string }[] {
+  return Object.entries(audits)
+    .filter(([, a]) => {
+      if (typeof a.score !== "number" || a.score >= 0.9 || !a.title || !a.description) return false;
+      // Exclude informational / manual / notApplicable / error audits — an
+      // "informative" audit with score 0.5 on a 99/100 Lighthouse run is NOT a failure!
+      if (a.scoreDisplayMode && !SCORED_LIGHTHOUSE_DISPLAY_MODES.has(a.scoreDisplayMode)) return false;
+      return true;
+    })
+    .sort((a, b) => (a[1].score ?? 1) - (b[1].score ?? 1))
+    .slice(0, 8)
+    .map(([id, a]) => ({
+      id,
+      title: a.title as string,
+      description: (a.description as string).replace(/\[.*?\]\(.*?\)/g, "").trim(),
+    }));
 }
 
 async function fetchPageSpeedInsightsPrimary(targetUrl: string, byokApiKey?: string | null): Promise<PageSpeedSummary> {
@@ -127,8 +107,6 @@ async function fetchPageSpeedInsightsPrimary(targetUrl: string, byokApiKey?: str
   params.set("url", targetUrl);
   params.set("strategy", "mobile");
   ["performance", "accessibility", "best-practices", "seo"].forEach((c) => params.append("category", c));
-  // Per Google's own PSI documentation: "Use this key in your
-  // application by passing it with the key=API_KEY parameter."
   if (apiKey) params.set("key", apiKey);
 
   const controller = new AbortController();
@@ -139,20 +117,13 @@ async function fetchPageSpeedInsightsPrimary(targetUrl: string, byokApiKey?: str
       signal: controller.signal,
     });
     if (!res.ok) {
-      // PSI returns a real, specific JSON error body on failure (bad
-      // key, key restricted to the wrong API/referrer, quota
-      // exceeded, target URL unreachable by Google's crawler, etc.) —
-      // surface a cleaned-up version of it instead of silently
-      // returning "no data" with zero explanation, which is what made
-      // a broken key look indistinguishable from Lighthouse simply not
-      // running.
       let reason = `PageSpeed Insights returned HTTP ${res.status}.`;
       try {
         const errBody = await res.json();
         const msg = errBody?.error?.message;
         if (typeof msg === "string" && msg.trim()) reason = sanitizePsiErrorMessage(msg.trim());
       } catch {
-        // body wasn't JSON — keep the generic status-based reason
+        // keep generic status-based reason
       }
       const keySource = usingByok ? "your configured API key" : "the site's configured API key";
       if (res.status === 400 && apiKey) reason = `Invalid PageSpeed Insights API key, or a malformed request. (${reason})`;
@@ -179,8 +150,10 @@ async function fetchPageSpeedInsightsPrimary(targetUrl: string, byokApiKey?: str
     }
 
     const categories = lh.categories || {};
-    const audits: Record<string, { score: number | null; title?: string; description?: string; numericValue?: number }> =
-      lh.audits || {};
+    const audits: Record<
+      string,
+      { score: number | null; scoreDisplayMode?: string; title?: string; description?: string; numericValue?: number }
+    > = lh.audits || {};
 
     const pct = (cat: { score?: number } | undefined): number | null =>
       typeof cat?.score === "number" ? Math.round(cat.score * 100) : null;
@@ -188,23 +161,9 @@ async function fetchPageSpeedInsightsPrimary(targetUrl: string, byokApiKey?: str
     const metricMs = (id: string): number | null =>
       typeof audits[id]?.numericValue === "number" ? Math.round(audits[id].numericValue as number) : null;
 
-    // Real, specific failing audits — this is the "evidence" layer: each
-    // one is a concrete Lighthouse finding with its own title/description,
-    // not a generic score.
-    const failingAudits = Object.entries(audits)
-      .filter(([, a]) => typeof a.score === "number" && a.score < 0.9 && a.title && a.description)
-      .sort((a, b) => (a[1].score ?? 1) - (b[1].score ?? 1))
-      .slice(0, 8)
-      .map(([id, a]) => ({
-        id,
-        title: a.title as string,
-        description: (a.description as string).replace(/\[.*?\]\(.*?\)/g, "").trim(),
-      }));
-
-    // Free visual proof of how Chrome actually rendered the page, at
-    // the highest resolution Lighthouse's own run already captured —
-    // see extractBestScreenshot for which audit that pulls from.
+    const failingAudits = extractLighthouseTopIssues(audits);
     const finalScreenshotDataUrl = extractBestScreenshot(audits);
+    const fieldData = extractFieldData(data);
 
     return {
       fetched: true,
@@ -214,17 +173,22 @@ async function fetchPageSpeedInsightsPrimary(targetUrl: string, byokApiKey?: str
       accessibilityScore: pct(categories.accessibility),
       bestPracticesScore: pct(categories["best-practices"]),
       seoScore: pct(categories.seo),
+      desktopPerformanceScore: null,
+      desktopAccessibilityScore: null,
+      desktopBestPracticesScore: null,
+      desktopSeoScore: null,
       coreWebVitals: {
         lcpMs: metricMs("largest-contentful-paint"),
         clsScore: audits["cumulative-layout-shift"]?.numericValue ?? null,
         tbtMs: metricMs("total-blocking-time"),
         fcpMs: metricMs("first-contentful-paint"),
         speedIndexMs: metricMs("speed-index"),
+        inpMs: fieldData?.inpMs ?? null,
       },
       topIssues: failingAudits,
-      fieldData: extractFieldData(data),
+      fieldData,
       finalScreenshotDataUrl,
-      finalScreenshotDesktopDataUrl: null, // filled in by the fetchPageSpeedInsights wrapper
+      finalScreenshotDesktopDataUrl: null,
     };
   } catch (err) {
     const isAbort = err instanceof Error && err.name === "AbortError";
@@ -239,55 +203,73 @@ async function fetchPageSpeedInsightsPrimary(targetUrl: string, byokApiKey?: str
   }
 }
 
-const DESKTOP_SCREENSHOT_TIMEOUT_MS = 40000;
+const DESKTOP_PASS_TIMEOUT_MS = 45000;
+
+interface DesktopPassResult {
+  screenshot: string | null;
+  desktopPerformanceScore: number | null;
+  desktopAccessibilityScore: number | null;
+  desktopBestPracticesScore: number | null;
+  desktopSeoScore: number | null;
+}
 
 /**
- * A small, independent, best-effort PSI call whose only real purpose is
- * the desktop-viewport screenshot — performance category only (the
- * fastest single category to compute), a shorter timeout, and every
- * failure mode swallowed to `null` rather than thrown. This must never
- * be able to affect the primary mobile Lighthouse result: it runs in
- * parallel with it and is merged in afterward, so a slow, rate-limited,
- * or failed desktop capture simply means Render Proof falls back to
- * the mobile screenshot instead of blocking or breaking the audit.
+ * Independent, parallel desktop-viewport PSI pass — captures BOTH the
+ * high-resolution desktop screenshot AND desktop Lighthouse scores so
+ * fast-desktop / slow-mobile (or vice versa) pages aren't half-measured.
  */
-async function fetchDesktopScreenshot(targetUrl: string, apiKey: string | undefined): Promise<string | null> {
+async function fetchDesktopPass(targetUrl: string, apiKey: string | undefined): Promise<DesktopPassResult> {
+  const empty: DesktopPassResult = {
+    screenshot: null,
+    desktopPerformanceScore: null,
+    desktopAccessibilityScore: null,
+    desktopBestPracticesScore: null,
+    desktopSeoScore: null,
+  };
   const params = new URLSearchParams();
   params.set("url", targetUrl);
   params.set("strategy", "desktop");
-  params.set("category", "performance");
+  ["performance", "accessibility", "best-practices", "seo"].forEach((c) => params.append("category", c));
   if (apiKey) params.set("key", apiKey);
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), DESKTOP_SCREENSHOT_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), DESKTOP_PASS_TIMEOUT_MS);
   try {
     const res = await fetch(`https://www.googleapis.com/pagespeedonline/v5/runPagespeed?${params.toString()}`, {
       signal: controller.signal,
     });
-    if (!res.ok) return null;
+    if (!res.ok) return empty;
     const data = await res.json();
-    return extractBestScreenshot(data?.lighthouseResult?.audits || {});
+    const lh = data?.lighthouseResult;
+    const categories = lh?.categories || {};
+    const pct = (cat: { score?: number } | undefined): number | null =>
+      typeof cat?.score === "number" ? Math.round(cat.score * 100) : null;
+    return {
+      screenshot: extractBestScreenshot(lh?.audits || {}),
+      desktopPerformanceScore: pct(categories.performance),
+      desktopAccessibilityScore: pct(categories.accessibility),
+      desktopBestPracticesScore: pct(categories["best-practices"]),
+      desktopSeoScore: pct(categories.seo),
+    };
   } catch {
-    return null;
+    return empty;
   } finally {
     clearTimeout(timer);
   }
 }
 
-/**
- * Public entry point: runs the primary mobile Lighthouse pass (the one
- * that actually determines Core Web Vitals / pass-fail scoring) and the
- * secondary desktop-only screenshot capture in parallel, then merges
- * the desktop screenshot into whatever the primary pass returned —
- * success or failure. A failed primary pass can still end up with a
- * usable desktop screenshot to show, and a failed desktop capture never
- * affects the primary result either way.
- */
 export async function fetchPageSpeedInsights(targetUrl: string, byokApiKey?: string | null): Promise<PageSpeedSummary> {
   const apiKey = byokApiKey || process.env.PAGESPEED_API_KEY;
-  const [primary, desktopShot] = await Promise.all([
+  const [primary, desktop] = await Promise.all([
     fetchPageSpeedInsightsPrimary(targetUrl, byokApiKey),
-    fetchDesktopScreenshot(targetUrl, apiKey),
+    fetchDesktopPass(targetUrl, apiKey),
   ]);
-  return { ...primary, finalScreenshotDesktopDataUrl: desktopShot };
+  return {
+    ...primary,
+    desktopPerformanceScore: desktop.desktopPerformanceScore,
+    desktopAccessibilityScore: desktop.desktopAccessibilityScore,
+    desktopBestPracticesScore: desktop.desktopBestPracticesScore,
+    desktopSeoScore: desktop.desktopSeoScore,
+    finalScreenshotDesktopDataUrl: desktop.screenshot,
+  };
 }

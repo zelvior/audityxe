@@ -98,7 +98,7 @@ export default function ScoreCard({ result }: { result: AuditResult }) {
           )}
         </div>
 
-        {(result.crux.available || result.crux.reason === "no_data") && (
+        {(result.crux.available || result.crux.reason === "no_data" || result.crux.reason === "not_enabled") && (
           <div className="mt-5">
             <CruxFieldData crux={result.crux} />
           </div>

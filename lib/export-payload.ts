@@ -43,7 +43,7 @@ export function buildAuditExportPayload(result: AuditResult) {
       modulesCritical: result.modules.filter((m) => m.status === "critical").length,
       findings: {
         pass: allFindings.filter((f) => f.status === "pass").length,
-        warn: allFindings.filter((f) => f.status === "warn" && !f.unverifiable).length,
+        warn: allFindings.filter((f) => (f.status === "warn" || f.status === "warning") && !f.unverifiable).length,
         fail: allFindings.filter((f) => f.status === "fail" && !f.unverifiable).length,
         unverified: allFindings.filter((f) => f.unverifiable).length,
       },
@@ -64,21 +64,24 @@ export function buildAuditExportPayload(result: AuditResult) {
       status: m.status,
       score: m.score,
       summary: m.summary,
-      findings: m.findings.map((f) => ({
-        label: f.label,
-        status: f.status,
-        severity: f.severity ?? (f.status === "fail" ? "high" : f.status === "warn" ? "medium" : null),
-        // Whether the check actually ran to a confirmed result. A "warn"
-        // with unverifiable:true means the underlying lookup errored or
-        // timed out, not that a problem was confirmed — kept distinct in
-        // every export, not just the in-app UI, since a spreadsheet or
-        // downstream tool reading only status/severity would otherwise
-        // treat it identically to a real finding.
-        unverifiable: f.unverifiable ?? false,
-        confidence: f.confidence ?? "high",
-        detail: f.detail,
-        evidence: f.evidence ?? null,
-      })),
+      findings: m.findings.map((f) => {
+        const normStatus = f.status === "warning" ? "warn" : f.status;
+        return {
+          label: f.label,
+          status: normStatus,
+          severity: f.severity ?? (normStatus === "fail" ? "high" : normStatus === "warn" ? "medium" : null),
+          // Whether the check actually ran to a confirmed result. A "warn"
+          // with unverifiable:true means the underlying lookup errored or
+          // timed out, not that a problem was confirmed — kept distinct in
+          // every export, not just the in-app UI, since a spreadsheet or
+          // downstream tool reading only status/severity would otherwise
+          // treat it identically to a real finding.
+          unverifiable: f.unverifiable ?? false,
+          confidence: f.confidence ?? "high",
+          detail: f.detail,
+          evidence: f.evidence ?? null,
+        };
+      }),
     })),
     fixes: result.fixes,
     // Independent of the promo lock below — always a real, complete
@@ -111,6 +114,10 @@ export function buildAuditExportPayload(result: AuditResult) {
             accessibility: result.pageSpeed.accessibilityScore,
             bestPractices: result.pageSpeed.bestPracticesScore,
             seo: result.pageSpeed.seoScore,
+            desktopPerformance: result.pageSpeed.desktopPerformanceScore ?? null,
+            desktopAccessibility: result.pageSpeed.desktopAccessibilityScore ?? null,
+            desktopBestPractices: result.pageSpeed.desktopBestPracticesScore ?? null,
+            desktopSeo: result.pageSpeed.desktopSeoScore ?? null,
           }
         : null,
       coreWebVitals: result.pageSpeed?.fetched ? result.pageSpeed.coreWebVitals : null,
@@ -131,6 +138,8 @@ export function buildAuditExportPayload(result: AuditResult) {
       available: result.crux.available,
       reason: result.crux.reason,
       origin: result.crux.origin,
+      url: result.crux.url ?? null,
+      scope: result.crux.scope ?? null,
       collectionPeriod: result.crux.collectionPeriod,
       metrics: result.crux.metrics,
     },
@@ -146,6 +155,7 @@ export function buildAuditExportPayload(result: AuditResult) {
           overall: result.competitor.overall,
           categories: result.competitor.categories,
           summary: result.competitor.summary,
+          error: result.competitor.error ?? null,
         }
       : null,
     usage: result._usage ?? null,

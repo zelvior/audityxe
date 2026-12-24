@@ -18,7 +18,7 @@ function FindingIcon({ finding }: { finding: AuditModuleFinding }) {
   // never actually confirmed broken.
   if (finding.unverifiable) return <HelpCircle size={14} className="text-text-secondary shrink-0 mt-0.5" />;
   if (finding.status === "pass") return <CheckCircle2 size={14} className="text-emerald shrink-0 mt-0.5" />;
-  if (finding.status === "warn") return <AlertTriangle size={14} className="text-amber shrink-0 mt-0.5" />;
+  if (finding.status === "warn" || finding.status === "warning") return <AlertTriangle size={14} className="text-amber shrink-0 mt-0.5" />;
   return <XCircle size={14} className="text-rose shrink-0 mt-0.5" />;
 }
 

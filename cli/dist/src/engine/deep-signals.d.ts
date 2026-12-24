@@ -1,5 +1,5 @@
 /**
- * Deep, synchronous, regex-based signal extraction from already-fetched
+ * Deep, synchronous, DOM-based signal extraction from already-fetched
  * HTML. No network calls here — everything is derived from the single
  * HTML response Audityxe already has in memory. Real async probes
  * (broken links, image HEAD checks, ads.txt) live in network-checks.ts.
@@ -24,12 +24,13 @@ export interface AccessibilitySignals {
     ariaHiddenOnBodyOrHtml: boolean;
     imagesWithGenericAlt: number;
     iframesWithoutTitle: number;
-    /** `outline: none`/`outline: 0` with no visible replacement (a
-     * `:focus`/`:focus-visible` box-shadow or border rule) found in
-     * inline <style> blocks or style="" attributes — the single most
-     * common way sites accidentally make themselves unusable by
-     * keyboard, per WCAG 2.1's focus-visibility guidance. */
+    /** `outline: none`/`outline: 0` on focusable controls with no visible
+     * `:focus`/`:focus-visible` replacement found in inline `<style>` blocks. */
     suppressesFocusOutlineWithoutReplacement: boolean;
+    /** True when external `<link rel="stylesheet">` tags exist — tells the
+     * accessibility module that focus-visible replacements or `@media`
+     * rules may live in an external stylesheet we don't fetch. */
+    hasExternalStylesheets: boolean;
 }
 export interface TechStackSignals {
     generator: string | null;
@@ -66,10 +67,7 @@ export interface HtmlStructureSignals {
     duplicateIdCount: number;
     deprecatedTagsUsed: string[];
     commentCount: number;
-    /** More than one <title> or canonical <link> tag — technically
-     * invalid HTML, and browsers/search engines resolve the conflict
-     * unpredictably (usually "last one wins," which is rarely what was
-     * intended). */
+    /** More than one `<head> <title>` tag (excludes `<svg><title>` accessibility titles!). */
     duplicateTitleTagCount: number;
     duplicateCanonicalTagCount: number;
 }
@@ -114,6 +112,7 @@ export interface StructuredDataSignals {
     parseErrorCount: number;
     types: string[];
     hasOrganization: boolean;
+    hasAuthorEntitySchema: boolean;
     hasBreadcrumb: boolean;
     hasProduct: boolean;
     hasArticle: boolean;
@@ -125,20 +124,9 @@ export interface StructuredDataSignals {
     hasReview: boolean;
     missingRequiredFieldsByType: Record<string, string[]>;
 }
-/** Signals for whether this page's content is actually structured to be
- * lifted as a direct answer by an AI answer engine or a featured
- * snippet — distinct from whether the page is crawlable at all (see
- * StructuredDataSignals/robots.txt/llms.txt for that side). */
 export interface AnswerReadinessSignals {
-    /** Headings phrased as a question ("How does X work?", "What is
-     * Y?") — the single strongest on-page (non-schema) signal that a
-     * section is answer-shaped, since it's exactly the pattern AI
-     * Overviews / featured snippets and chat answer engines pull from. */
     questionHeadingCount: number;
     questionHeadingSamples: string[];
-    /** A concise (roughly 40–320 char) paragraph sitting directly after
-     * the page's first heading — the classic "definition-first" pattern
-     * that makes a page's opening easy to lift as a direct answer. */
     hasDirectAnswerLead: boolean;
 }
 export interface ImageOptimizationSignals {
@@ -156,6 +144,8 @@ export interface MobileSignals {
     viewportAllowsUserScaling: boolean;
     mediaQueryCount: number;
     responsiveClassHintCount: number;
+    hasExternalStylesheets: boolean;
+    hasContainerQueriesOrFluidCss: boolean;
     appleTouchIconCount: number;
     hasMaskIcon: boolean;
     touchIconSizes: string[];
@@ -180,6 +170,8 @@ export interface VibeCodedSignals {
     buzzwordsFound: string[];
     loremIpsumHint: boolean;
     distinctFontFamilyCount: number;
+    /** Weighted, specificity-aware score (0-16+) so single standard design choices
+     * never falsely escalate hand-crafted sites to critical. */
     totalSignalCount: number;
 }
 export interface CspOriginSignals {
@@ -219,4 +211,4 @@ export interface DeepSignals {
     cspOrigins: CspOriginSignals;
     linkSafety: LinkAndCrawlerSignals;
 }
-export declare function extractDeepSignals(html: string, serverHeaderValue?: string | null, xRobotsTagValue?: string | null): DeepSignals;
+export declare function extractDeepSignals(html: string, serverHeaderValue?: string | null, xRobotsTagValue?: string | null, baseUrl?: string): DeepSignals;

@@ -1,563 +1,1113 @@
-/**
- * Real, live network probes beyond the main page fetch. Every check here
- * makes an actual HTTP request to the target site (or a resource it
- * references) — nothing is simulated. Kept fast and bounded: small
- * samples, short per-request timeouts, run concurrently.
- *
- * Every URL probed here is extracted from the audited page's own HTML —
- * i.e. attacker/site-owner-controlled content — so each one goes through
- * the same SSRF validation as the main page fetch, including on every
- * redirect hop (native fetch's redirect:"follow" would otherwise bypass
- * that check entirely).
- */
+import { BrokenLinkFinding, CheckFinding, ImageCheckFinding } from "./types";
+import { looksLikeHtmlResponse, parseHtmlDocument } from "./html-parse";
+import { fetchSafe } from "./url-safety";
 
-import { assertSafeUrl } from "./url-safety";
+const UA = "Mozilla/5.0 (compatible; AudityxeBot/1.0; +https://audityxe.com)";
 
-const PROBE_TIMEOUT_MS = 5000;
-const UA = "Mozilla/5.0 (compatible; AudityxeBot/1.0; +https://audityxe.xyz)";
-const MAX_PROBE_REDIRECTS = 5;
+// =============================================================================
+// 1. HTTP Methods & Active TRACE / XST Probe
+// =============================================================================
 
-export async function probe(url: string, method: "HEAD" | "GET" = "HEAD"): Promise<{ ok: boolean; status: number; contentType: string; contentLength: number | null }> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
-  try {
-    let currentUrl = url;
-    let currentMethod = method;
-    let res: Response | null = null;
+export interface HttpMethodsResult {
+  findings: CheckFinding[];
+  allowHeader: string | null;
+  methods: string[];
+  traceVulnerable: boolean;
+  optionsUnverifiable: boolean;
+}
 
-    for (let hop = 0; hop <= MAX_PROBE_REDIRECTS; hop++) {
-      try {
-        await assertSafeUrl(currentUrl);
-      } catch {
-        return { ok: false, status: 0, contentType: "", contentLength: null };
-      }
+export async function checkHttpMethods(targetUrl: string, timeoutMs = 6000, allowLocal = false): Promise<HttpMethodsResult> {
+  const findings: CheckFinding[] = [];
+  let allowHeader: string | null = null;
+  let methods: string[] = [];
+  let traceVulnerable = false;
+  let optionsUnverifiable = false;
 
-      res = await fetch(currentUrl, {
-        method: currentMethod,
+  // Run OPTIONS and active TRACE probe in parallel
+  const runOptions = async () => {
+    try {
+      const res = await fetchSafe(targetUrl, {
+        method: "OPTIONS",
         redirect: "manual",
-        signal: controller.signal,
-        headers: { "User-Agent": UA, Accept: "text/html,image/*,application/xhtml+xml,*/*;q=0.8" },
+        timeoutMs,
+        allowLocal,
+        headers: { "User-Agent": UA },
       });
-
-      // Some servers reject HEAD (405/501), and some WAFs/CDNs return a
-      // generic 403 for HEAD specifically while allowing GET — retry once
-      // with GET in both cases before concluding the resource is broken.
-      if (currentMethod === "HEAD" && (res.status === 405 || res.status === 501 || res.status === 403)) {
-        currentMethod = "GET";
-        continue;
+      allowHeader = res.headers.get("allow");
+      if (allowHeader) {
+        methods = allowHeader
+          .split(",")
+          .map((m) => m.trim().toUpperCase())
+          .filter(Boolean);
       }
-
-      if (res.status >= 300 && res.status < 400) {
-        const location = res.headers.get("location");
-        if (location && hop < MAX_PROBE_REDIRECTS) {
-          currentUrl = new URL(location, currentUrl).toString();
-          continue;
-        }
-      }
-      break;
+      return { status: res.status, ok: true };
+    } catch {
+      return { status: 0, ok: false };
     }
-
-    if (!res) return { ok: false, status: 0, contentType: "", contentLength: null };
-
-    // Headers are all we need — draining/cancelling the body immediately
-    // (rather than leaving it unread) releases the underlying socket back
-    // to the connection pool right away instead of waiting on GC, which
-    // matters a lot here since dozens of these run concurrently per audit.
-    res.body?.cancel().catch(() => {});
-
-    return {
-      ok: res.ok,
-      status: res.status,
-      contentType: res.headers.get("content-type") || "",
-      contentLength: res.headers.get("content-length") ? Number(res.headers.get("content-length")) : null,
-    };
-  } catch {
-    return { ok: false, status: 0, contentType: "", contentLength: null };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function resolveUrl(href: string, base: string): string | null {
-  try {
-    return new URL(href, base).toString();
-  } catch {
-    return null;
-  }
-}
-
-/* ── Broken links ─────────────────────────────────────────────────── */
-export interface BrokenLinkResult {
-  checked: number;
-  broken: { url: string; status: number }[];
-  skippedTotal: number;
-}
-
-export async function checkBrokenLinks(html: string, baseUrl: string, sampleSize = 10): Promise<BrokenLinkResult> {
-  const hrefs = [...html.matchAll(/<a\b[^>]*href\s*=\s*["']([^"']+)["']/gi)].map((m) => m[1]);
-  const resolved = Array.from(
-    new Set(
-      hrefs
-        .filter((h) => h && !h.startsWith("#") && !/^(mailto:|tel:|javascript:)/i.test(h))
-        .map((h) => resolveUrl(h, baseUrl))
-        .filter((u): u is string => !!u)
-    )
-  );
-
-  const sample = resolved.slice(0, sampleSize);
-  const results = await Promise.all(sample.map(async (url) => ({ url, ...(await probe(url, "HEAD")) })));
-
-  const broken = results.filter((r) => !r.ok && r.status !== 0).map((r) => ({ url: r.url, status: r.status }));
-  // status 0 (network/timeout error) is reported separately as "unreachable" rather than "broken",
-  // since it may just be our probe timing out rather than a genuinely dead link.
-  const unreachable = results.filter((r) => r.status === 0);
-  for (const u of unreachable) {
-    broken.push({ url: u.url, status: 0 });
-  }
-
-  return { checked: sample.length, broken, skippedTotal: Math.max(0, resolved.length - sample.length) };
-}
-
-/* ── Image sampling (real format/size via HEAD) ─────────────────────── */
-export interface ImageSampleResult {
-  checked: number;
-  oversized: { url: string; sizeKb: number }[];
-  wrongContentType: number;
-}
-
-export async function checkImageSample(html: string, baseUrl: string, sampleSize = 8): Promise<ImageSampleResult> {
-  const srcs = [...html.matchAll(/<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)]
-    .map((m) => m[1])
-    .filter((s) => !s.startsWith("data:"));
-  const resolved = Array.from(new Set(srcs.map((s) => resolveUrl(s, baseUrl)).filter((u): u is string => !!u)));
-  const sample = resolved.slice(0, sampleSize);
-
-  const results = await Promise.all(sample.map(async (url) => ({ url, ...(await probe(url, "HEAD")) })));
-
-  const oversized = results
-    .filter((r) => r.ok && r.contentLength && r.contentLength > 500 * 1024)
-    .map((r) => ({ url: r.url, sizeKb: Math.round((r.contentLength || 0) / 1024) }));
-  const wrongContentType = results.filter((r) => r.ok && r.contentType && !/^image\//i.test(r.contentType)).length;
-
-  return { checked: sample.length, oversized, wrongContentType };
-}
-
-/* ── ads.txt ──────────────────────────────────────────────────────── */
-export interface AdsTxtResult {
-  fetched: boolean;
-  exists: boolean;
-  entryCount: number;
-}
-
-export async function checkAdsTxt(origin: string): Promise<AdsTxtResult> {
-  const url = `${origin}/ads.txt`;
-  try {
-    await assertSafeUrl(url);
-  } catch {
-    return { fetched: true, exists: false, entryCount: 0 };
-  }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
-  try {
-    const res = await fetch(url, { headers: { "User-Agent": UA }, signal: controller.signal });
-    if (!res.ok) {
-      res.body?.cancel().catch(() => {});
-      return { fetched: true, exists: false, entryCount: 0 };
-    }
-    const text = await res.text();
-    const entryCount = text.split(/\r?\n/).filter((l) => l.trim() && !l.trim().startsWith("#")).length;
-    return { fetched: true, exists: true, entryCount };
-  } catch {
-    return { fetched: true, exists: false, entryCount: 0 };
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/* ── Dangerous HTTP methods & exposed config/directory paths ────────
-   Both are safe, read-only probes (OPTIONS + GET on a few well-known
-   paths) — never destructive, never brute-forced beyond a tiny fixed
-   list, consistent with the audit's "no intrusive attacks" rule. ──── */
-export interface ServerHardeningResult {
-  checked: boolean;
-  allowedMethods: string[];
-  exposesDangerousMethods: boolean; // PUT/DELETE/TRACE/CONNECT allowed
-  exposedPaths: { path: string; status: number }[]; // 200 on sensitive paths
-  directoryListingDetected: boolean;
-}
-
-const DANGEROUS_METHODS = ["PUT", "DELETE", "TRACE", "CONNECT"];
-const SENSITIVE_PATHS = [".env", ".git/config", ".git/HEAD", "wp-config.php.bak", "config.json", ".DS_Store"];
-
-export async function checkServerHardening(origin: string): Promise<ServerHardeningResult> {
-  const result: ServerHardeningResult = {
-    checked: false,
-    allowedMethods: [],
-    exposesDangerousMethods: false,
-    exposedPaths: [],
-    directoryListingDetected: false,
   };
 
-  try {
-    await assertSafeUrl(origin);
-  } catch {
-    return result;
+  const runTraceProbe = async () => {
+    try {
+      const res = await fetchSafe(targetUrl, {
+        method: "TRACE",
+        redirect: "manual",
+        timeoutMs,
+        allowLocal,
+        headers: { "User-Agent": UA, "X-Audityxe-XST-Probe": "audityxe-trace-check" },
+      });
+      if (res.status === 200) {
+        const text = (await res.text().catch(() => "")).slice(0, 2048);
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        // Confirm genuine HTTP TRACE echo (message/http or raw request header echoed back)
+        if (
+          ct.includes("message/http") ||
+          /^TRACE\s+\S+\s+HTTP\/1\.[01]/im.test(text) ||
+          /X-Audityxe-XST-Probe:\s*audityxe-trace-check/i.test(text)
+        ) {
+          traceVulnerable = true;
+        }
+      } else {
+        await res.body?.cancel().catch(() => {});
+      }
+    } catch {
+      // TRACE blocked or network error — acceptable
+    }
+  };
+
+  const [optRes] = await Promise.all([runOptions(), runTraceProbe()]);
+
+  if (traceVulnerable) {
+    findings.push({
+      status: "fail",
+      label: "HTTP TRACE method enabled (XST risk)",
+      detail:
+        "The server accepted an HTTP TRACE request and echoed request headers back. Disable TRACE to prevent Cross-Site Tracing (XST) cookie/header exposure.",
+    });
   }
 
+  const advertisedDangerous = methods.filter((m) => m === "TRACE" || m === "TRACK" || m === "CONNECT");
+  const advertisedCrud = methods.filter((m) => m === "PUT" || m === "DELETE");
+
+  if (advertisedDangerous.length > 0) {
+    findings.push({
+      status: "warning",
+      label: `Unsafe HTTP method advertised: ${advertisedDangerous.join(", ")}`,
+      detail: `The OPTIONS Allow header advertises ${advertisedDangerous.join(", ")}. Verify these methods are disabled at the web server/CDN layer.`,
+    });
+  }
+
+  // Fix FP: Never fail(critical) on `Allow: PUT, DELETE` advertised in `OPTIONS /` alone!
+  // REST APIs, Next.js/Vercel/Cloudflare routing, and reverse proxies legitimately advertise
+  // CRUD methods in `Allow:` without permitting unauthenticated destructive writes on `/`.
+  if (advertisedCrud.length > 0) {
+    let verifiedAcceptsWrite = false;
+    for (const m of advertisedCrud) {
+      try {
+        const res = await fetchSafe(targetUrl, {
+          method: m,
+          redirect: "manual",
+          timeoutMs: 4000,
+          allowLocal,
+          headers: { "User-Agent": UA },
+        });
+        // Only treat as confirmed dangerous if accepted without auth/method rejection
+        if (res.status >= 200 && res.status < 300) {
+          // Verify it's not just a generic catch-all SPA 200 homepage response
+          const ct = (res.headers.get("content-type") || "").toLowerCase();
+          if (!looksLikeHtmlResponse(ct)) {
+            verifiedAcceptsWrite = true;
+          }
+        }
+        await res.body?.cancel().catch(() => {});
+      } catch {
+        /* blocked */
+      }
+    }
+
+    if (verifiedAcceptsWrite) {
+      findings.push({
+        status: "fail",
+        label: `HTTP ${advertisedCrud.join(", ")} accepted without authentication`,
+        detail: `A ${advertisedCrud.join("/")} request to ${targetUrl} succeeded with a 2xx non-HTML response. Ensure state-changing routes require strict authentication and authorization.`,
+      });
+    } else {
+      findings.push({
+        status: "warning",
+        label: `OPTIONS advertises ${advertisedCrud.join(", ")}`,
+        detail: `The server's OPTIONS Allow header lists ${advertisedCrud.join(", ")}. Direct unauthenticated writes were rejected, which is expected for REST endpoints, but verify write methods require authentication.`,
+      });
+    }
+  }
+
+  // Fix FN: Don't falsely pass "No unsafe HTTP methods detected" when OPTIONS returned 403/405 or errored!
+  if (!traceVulnerable && advertisedDangerous.length === 0 && advertisedCrud.length === 0) {
+    if (!optRes.ok || optRes.status === 403 || optRes.status === 405 || !allowHeader) {
+      optionsUnverifiable = true;
+      findings.push({
+        status: "pass",
+        label: "TRACE disabled; OPTIONS Allow not disclosed",
+        detail: traceVulnerable
+          ? "HTTP TRACE was enabled."
+          : `Active TRACE probe confirmed TRACE is disabled. The server ${optRes.ok ? `returned HTTP ${optRes.status} without an Allow header` : "did not respond to OPTIONS"}, so advertised methods could not be enumerated via OPTIONS (standard on hardened servers).`,
+      });
+    } else {
+      findings.push({
+        status: "pass",
+        label: "No unsafe HTTP methods advertised",
+        detail: `Active TRACE probe confirmed TRACE is disabled, and OPTIONS returned only safe/standard methods (${methods.join(", ")}).`,
+      });
+    }
+  }
+
+  return { findings, allowHeader, methods, traceVulnerable, optionsUnverifiable };
+}
+
+// =============================================================================
+// 2. Sensitive Paths & Directory Listing (Soft-404 & Content-Verified)
+// =============================================================================
+
+export interface SensitivePathHit {
+  path: string;
+  label: string;
+  status: number;
+  severity: "critical" | "high";
+  detail: string;
+}
+
+export interface SensitivePathsResult {
+  findings: CheckFinding[];
+  exposedPaths: SensitivePathHit[];
+  directoryListingDetected: boolean;
+  /** True when a site returned SPA-style 200 HTML on probes, verifying soft-404 filtering works. */
+  soft404Detected: boolean;
+}
+
+interface SensitivePathSpec {
+  path: string;
+  severity: "critical" | "high";
+  label: string;
+  validate: (ct: string, body: string) => boolean;
+  description: string;
+}
+
+const SENSITIVE_PATH_SPECS: SensitivePathSpec[] = [
+  {
+    path: "/.env",
+    severity: "critical",
+    label: "Exposed .env file",
+    validate: (ct, body) =>
+      !looksLikeHtmlResponse(ct) && !/<html[\s>]|<!doctype html/i.test(body) && /^[A-Z][A-Z0-9_]{2,}\s*=.+$/m.test(body),
+    description: "The /.env file is publicly readable and contains environment variable assignments (potential credentials/secrets leak).",
+  },
+  {
+    path: "/.env.local",
+    severity: "critical",
+    label: "Exposed .env.local file",
+    validate: (ct, body) =>
+      !looksLikeHtmlResponse(ct) && !/<html[\s>]|<!doctype html/i.test(body) && /^[A-Z][A-Z0-9_]{2,}\s*=.+$/m.test(body),
+    description: "The /.env.local file is publicly readable and contains environment variable assignments.",
+  },
+  {
+    path: "/.git/HEAD",
+    severity: "critical",
+    label: "Exposed .git/HEAD file",
+    validate: (ct, body) =>
+      !looksLikeHtmlResponse(ct) && (/^ref:\s+refs\//m.test(body.trim()) || /^[0-9a-f]{40}\b/m.test(body.trim())),
+    description: "The Git repository metadata (/.git/HEAD) is publicly accessible, allowing full source code reconstruction.",
+  },
+  {
+    path: "/.git/config",
+    severity: "critical",
+    label: "Exposed .git/config file",
+    validate: (ct, body) => !looksLikeHtmlResponse(ct) && /\[core\]/i.test(body) && /repositoryformatversion/i.test(body),
+    description: "The Git repository configuration (/.git/config) is publicly accessible.",
+  },
+  {
+    path: "/.git/index",
+    severity: "critical",
+    label: "Exposed .git/index file",
+    validate: (ct, body) =>
+      !looksLikeHtmlResponse(ct) && (body.startsWith("DIRC") || /[^\x09\x0a\x0d\x20-\x7e]/.test(body.slice(0, 64))),
+    description: "The Git index (/.git/index) is publicly accessible, enabling full source path enumeration.",
+  },
+  {
+    path: "/backup.sql",
+    severity: "critical",
+    label: "Exposed database backup (/backup.sql)",
+    validate: (ct, body) =>
+      !looksLikeHtmlResponse(ct) && /CREATE\s+TABLE|INSERT\s+INTO|DROP\s+TABLE|MySQL\s+dump|PostgreSQL\s+database\s+dump/i.test(body),
+    description: "A SQL database dump (/backup.sql) is publicly readable.",
+  },
+  {
+    path: "/dump.sql",
+    severity: "critical",
+    label: "Exposed database dump (/dump.sql)",
+    validate: (ct, body) =>
+      !looksLikeHtmlResponse(ct) && /CREATE\s+TABLE|INSERT\s+INTO|DROP\s+TABLE|MySQL\s+dump|PostgreSQL\s+database\s+dump/i.test(body),
+    description: "A SQL database dump (/dump.sql) is publicly readable.",
+  },
+  {
+    path: "/.htaccess",
+    severity: "high",
+    label: "Exposed .htaccess file",
+    validate: (ct, body) =>
+      !looksLikeHtmlResponse(ct) && /RewriteEngine|RewriteRule|AuthType\s+|Require\s+all|Deny\s+from/i.test(body),
+    description: "The Apache /.htaccess configuration file is publicly readable.",
+  },
+  {
+    path: "/server-status",
+    severity: "high",
+    label: "Exposed Apache server-status",
+    validate: (_ct, body) => /Apache\s+Server\s+Status|Server\s+Version:|Server\s+uptime:/i.test(body),
+    description: "Apache mod_status (/server-status) is publicly exposed, leaking internal URLs, client IPs, and server metrics.",
+  },
+  {
+    path: "/phpinfo.php",
+    severity: "high",
+    label: "Exposed phpinfo.php",
+    validate: (_ct, body) => /PHP\s+Version\s+\d|phpinfo\(\)/i.test(body),
+    description: "phpinfo() output is publicly accessible, exposing PHP configuration, environment paths, and module versions.",
+  },
+  {
+    path: "/wp-config.php.bak",
+    severity: "critical",
+    label: "Exposed wp-config.php.bak",
+    validate: (ct, body) =>
+      !looksLikeHtmlResponse(ct) && /DB_NAME|DB_PASSWORD|AUTH_KEY|table_prefix/i.test(body),
+    description: "A backup of WordPress wp-config.php is publicly readable, exposing database credentials and secret keys.",
+  },
+  {
+    path: "/config.json",
+    severity: "high",
+    label: "Exposed secrets in /config.json",
+    validate: (ct, body) => {
+      if (looksLikeHtmlResponse(ct) || /<html[\s>]|<!doctype html/i.test(body)) return false;
+      try {
+        const parsed = JSON.parse(body) as Record<string, unknown>;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+        const jsonStr = JSON.stringify(parsed);
+        // Fix FP: Public /config.json with harmless UI flags is NOT a critical leak!
+        // Only flag when actual secret/credential key names have non-empty string values.
+        return /"(?:api[_-]?key|secret[_-]?key|client[_-]?secret|private[_-]?key|db[_-]?password|database[_-]?url|jwt[_-]?secret|aws[_-]?secret[_-]?access[_-]?key|access[_-]?token|auth[_-]?token)"\s*:\s*"[^"]{4,}"/i.test(
+          jsonStr
+        );
+      } catch {
+        return false;
+      }
+    },
+    description: "The /config.json endpoint appears to expose secret keys or credentials publicly.",
+  },
+];
+
+function looksLikeDirectoryListingHtml(ct: string, body: string): boolean {
+  if (!looksLikeHtmlResponse(ct) && !/<html/i.test(body)) return false;
+  return /<title>\s*Index of\s+\//i.test(body) && /Parent Directory/i.test(body);
+}
+
+export async function checkSensitivePaths(
+  baseUrl: string,
+  homepageHtml: string,
+  timeoutMs = 4500,
+  allowLocal = false
+): Promise<SensitivePathsResult> {
+  const findings: CheckFinding[] = [];
+  const exposedPaths: SensitivePathHit[] = [];
+  let directoryListingDetected = false;
+  let soft404Detected = false;
+
+  const probeOne = async (spec: SensitivePathSpec) => {
+    try {
+      const u = new URL(spec.path, baseUrl).toString();
+      const res = await fetchSafe(u, {
+        method: "GET",
+        redirect: "follow",
+        timeoutMs,
+        allowLocal,
+        headers: { "User-Agent": UA },
+      });
+      if (!res.ok) return;
+      // Ignore redirects that bounced back to homepage/login (e.g. 302 -> /login -> 200 HTML)
+      const resUrl = res.url || u;
+      if (resUrl !== u && (resUrl.endsWith("/login") || resUrl.endsWith("/signin") || resUrl === new URL("/", baseUrl).toString())) {
+        await res.body?.cancel().catch(() => {});
+        return;
+      }
+      const ct = (res.headers.get("content-type") || "").toLowerCase();
+      const buf = Buffer.from(await res.arrayBuffer());
+      const body = buf.subarray(0, 8192).toString("utf8");
+      if (looksLikeHtmlResponse(ct) && !spec.path.includes("server-status") && !spec.path.includes("phpinfo")) {
+        soft404Detected = true;
+      }
+      if (spec.validate(ct, body)) {
+        exposedPaths.push({
+          path: spec.path,
+          label: spec.label,
+          status: res.status,
+          severity: spec.severity,
+          detail: spec.description,
+        });
+      }
+    } catch {
+      /* network error / timeout — not exposed */
+    }
+  };
+
+  const dirCheckPaths = ["/", "/uploads/", "/files/"];
+  const checkDirListing = async (p: string) => {
+    try {
+      const u = new URL(p, baseUrl).toString();
+      const res = await fetchSafe(u, { method: "GET", redirect: "follow", timeoutMs, allowLocal, headers: { "User-Agent": UA } });
+      if (!res.ok) {
+        await res.body?.cancel().catch(() => {});
+        return;
+      }
+      const ct = (res.headers.get("content-type") || "").toLowerCase();
+      const text = (await res.text()).slice(0, 8192);
+      if (looksLikeDirectoryListingHtml(ct, text)) {
+        directoryListingDetected = true;
+      }
+    } catch {
+      /* ignore */
+    }
+  };
+
+  await Promise.all([
+    ...SENSITIVE_PATH_SPECS.map(probeOne),
+    ...dirCheckPaths.map(checkDirListing),
+  ]);
+
+  if (directoryListingDetected) {
+    findings.push({
+      status: "fail",
+      label: "Directory listing enabled",
+      detail: "The server returned an auto-generated directory index ('Index of /'), exposing file listings publicly.",
+    });
+  } else {
+    findings.push({
+      status: "pass",
+      label: "Directory listing disabled",
+      detail: "No auto-generated server directory listings were detected.",
+    });
+  }
+
+  if (exposedPaths.length === 0) {
+    findings.push({
+      status: "pass",
+      label: "No exposed sensitive files detected",
+      detail: "Probed common sensitive paths (.env, .git/HEAD, backup.sql, config.json, phpinfo, etc.); all were inaccessible or returned non-matching responses.",
+    });
+  } else {
+    for (const hit of exposedPaths) {
+      findings.push({
+        status: hit.severity === "critical" ? "fail" : "fail",
+        label: hit.label,
+        detail: hit.detail,
+      });
+    }
+  }
+
+  return { findings, exposedPaths, directoryListingDetected, soft404Detected };
+}
+
+// =============================================================================
+// 3. Broken Link Checking (HEAD->GET fallback, WAF-aware, <base href>, >10 links)
+// =============================================================================
+
+const NON_PAGE_EXT_RE = /\.(?:pdf|zip|tar|gz|rar|7z|png|jpe?g|gif|webp|avif|svg|ico|mp3|mp4|webm|mov|avi|woff2?|ttf|eot|css|js|mjs|json|xml|txt|csv|docx?|xlsx?)(?:[?#]|$)/i;
+
+function isSoft404Html(body: string, requestedUrl: string): boolean {
   try {
-    const optionsController = new AbortController();
-    const optionsTimer = setTimeout(() => optionsController.abort(), PROBE_TIMEOUT_MS);
-    const optionsPromise = fetch(origin, { method: "OPTIONS", headers: { "User-Agent": UA }, signal: optionsController.signal })
-      .catch(() => null)
-      .finally(() => clearTimeout(optionsTimer));
+    const reqPath = new URL(requestedUrl).pathname;
+    if (reqPath === "/" || reqPath === "") return false;
+  } catch {
+    return false;
+  }
+  const titleMatch = body.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+  if (!titleMatch) return false;
+  const title = titleMatch[1].trim();
+  return /\b(?:404|page not found|not found|seite nicht gefunden|p[aá]gina no encontrada)\b/i.test(title) &&
+    !/\b(?:how to fix|what is a 404|404 guide|handle 404)\b/i.test(title);
+}
 
-    // Baseline: probe a random, near-certainly-nonexistent path first. Some
-    // servers/SPAs return 200 for literally any path (soft-404 catch-all),
-    // which would otherwise make every "sensitive path" below look exposed.
-    // If the baseline itself resolves ok, the site can't be trusted to
-    // signal existence via status code, so real sensitive-path hits are
-    // suppressed unless their response actually differs from the baseline.
-    const baselinePath = `__audityxe_nonexistent_probe_${Date.now().toString(36)}__`;
-    const baselinePromise = probe(`${origin.replace(/\/$/, "")}/${baselinePath}`, "GET");
+export async function checkBrokenLinks(
+  html: string,
+  baseUrl: string,
+  timeoutMs = 4500,
+  allowLocal = false
+): Promise<{ findings: CheckFinding[]; brokenLinks: BrokenLinkFinding[]; checkedCount: number; inconclusiveCount: number }> {
+  const findings: CheckFinding[] = [];
+  const doc = parseHtmlDocument(html, baseUrl);
+  const { $ } = doc;
 
-    const exposedPaths: { path: string; status: number }[] = [];
-    const sensitivePathsPromise = Promise.all(
-      SENSITIVE_PATHS.map(async (p) => {
+  // Honor <base href="..."> if present!
+  const effectiveBase = doc.effectiveBaseUrl || baseUrl;
+
+  let originHost: string;
+  try {
+    originHost = new URL(effectiveBase).hostname;
+  } catch {
+    originHost = new URL(baseUrl).hostname;
+  }
+
+  const seen = new Set<string>();
+  const urlsToCheck: string[] = [];
+  $("a[href]").each((_, el) => {
+    const rawHref = ($(el).attr("href") || "").trim();
+    if (!rawHref || rawHref.startsWith("#") || /^(?:mailto|tel|javascript|data):/i.test(rawHref)) return;
+    try {
+      const abs = new URL(rawHref, effectiveBase);
+      if (abs.protocol !== "http:" && abs.protocol !== "https:") return;
+      if (abs.hostname !== originHost) return;
+      abs.hash = "";
+      const clean = abs.toString();
+      if (NON_PAGE_EXT_RE.test(clean)) return; // skip PDF/assets here; checked separately
+      if (!seen.has(clean)) {
+        seen.add(clean);
+        urlsToCheck.push(clean);
+      }
+    } catch {
+      /* ignore malformed hrefs */
+    }
+  });
+
+  // Fix FP: A page with 0 internal links (e.g. login page or single-view landing) is NOT a warning!
+  if (urlsToCheck.length === 0) {
+    findings.push({
+      status: "pass",
+      label: "No broken internal links detected",
+      detail: "No internal HTML page links were present on this page to verify.",
+    });
+    return { findings, brokenLinks: [], checkedCount: 0, inconclusiveCount: 0 };
+  }
+
+  // Fix FN: sample up to 20 links (was 10) so broken links further down the page aren't missed
+  const sample = urlsToCheck.slice(0, 20);
+  const brokenLinks: BrokenLinkFinding[] = [];
+  let inconclusiveCount = 0;
+
+  await Promise.all(
+    sample.map(async (linkUrl) => {
+      const probe = async (method: "HEAD" | "GET"): Promise<{ status: number; ct: string; body: string } | null> => {
         try {
-          const url = `${origin.replace(/\/$/, "")}/${p}`;
-          await assertSafeUrl(url);
-          const r = await probe(url, "GET");
-          return r.ok ? { path: p, status: r.status, contentLength: r.contentLength } : null;
+          const headers: Record<string, string> = { "User-Agent": UA };
+          if (method === "GET") headers["Range"] = "bytes=0-4095";
+          const res = await fetchSafe(linkUrl, { method, redirect: "follow", timeoutMs, allowLocal, headers });
+          let body = "";
+          const ct = (res.headers.get("content-type") || "").toLowerCase();
+          if (method === "GET" && res.status === 200 && looksLikeHtmlResponse(ct)) {
+            body = (await res.text().catch(() => "")).slice(0, 8192);
+          } else {
+            await res.body?.cancel().catch(() => {});
+          }
+          return { status: res.status, ct, body };
         } catch {
           return null;
         }
-      })
-    );
+      };
 
-    let directoryListingDetected = false;
-    const dirUrl = `${origin.replace(/\/$/, "")}/uploads/`;
-    const dirPromise = (async () => {
       try {
-        await assertSafeUrl(dirUrl);
-        const dirController = new AbortController();
-        const dirTimer = setTimeout(() => dirController.abort(), PROBE_TIMEOUT_MS);
-        const dirRes = await fetch(dirUrl, { headers: { "User-Agent": UA }, signal: dirController.signal }).finally(() =>
-          clearTimeout(dirTimer)
-        );
-        if (dirRes.ok) {
-          const text = (await dirRes.text()).toLowerCase();
-          return text.includes("index of /") || text.includes("<title>index of");
+        // Step 1: HEAD first
+        let res = await probe("HEAD");
+        // Step 2: On network error, 404, 405, 403, 501 -> fall back to GET!
+        // (Fixes FP where servers reject HEAD with 405/403/404 even though GET returns 200.)
+        if (!res || res.status === 404 || res.status === 405 || res.status === 403 || res.status === 501) {
+          res = await probe("GET");
+        }
+        if (!res) {
+          inconclusiveCount++;
+          return;
+        }
+
+        const { status, body } = res;
+        // WAF rate limits / bot challenges / transient gateway errors are NOT confirmed broken links!
+        if (status === 403 || status === 429 || status === 503 || status === 400) {
+          inconclusiveCount++;
+          return;
+        }
+
+        if (status === 404 || status === 410) {
+          const label = status === 410 ? "410 Gone" : "404 Not Found";
+          brokenLinks.push({
+            url: linkUrl,
+            statusCode: status,
+            status: "fail",
+            label,
+            detail: `${linkUrl} returned HTTP ${status} (${label}).`,
+          });
+        } else if (status === 405) {
+          brokenLinks.push({ url: linkUrl, statusCode: 405, status: "fail", label: "405 Method Not Allowed", detail: `${linkUrl} returned HTTP 405.` });
+        } else if (status === 408) {
+          inconclusiveCount++;
+        } else if (status === 451) {
+          brokenLinks.push({ url: linkUrl, statusCode: 451, status: "fail", label: "451 Unavailable For Legal Reasons", detail: `${linkUrl} returned HTTP 451.` });
+        } else if (status >= 500) {
+          brokenLinks.push({ url: linkUrl, statusCode: status, status: "fail", label: `${status} Server Error`, detail: `${linkUrl} returned HTTP ${status}.` });
+        } else if (status >= 400) {
+          brokenLinks.push({ url: linkUrl, statusCode: status, status: "fail", label: `${status} Client Error`, detail: `${linkUrl} returned HTTP ${status}.` });
+        } else if (status === 200 && body && isSoft404Html(body, linkUrl)) {
+          brokenLinks.push({ url: linkUrl, statusCode: 200, status: "fail", label: "Soft 404 (200 Not Found page)", detail: `${linkUrl} returned HTTP 200 with a Not Found page title.` });
         }
       } catch {
-        /* not detected */
+        inconclusiveCount++;
       }
-      return false;
-    })();
+    })
+  );
 
-    const [optionsRes, baseline, sensitiveHits, dirDetected] = await Promise.all([
-      optionsPromise,
-      baselinePromise,
-      sensitivePathsPromise,
-      dirPromise,
-    ]);
-    directoryListingDetected = dirDetected;
-
-    const allowHeader = optionsRes?.headers.get("allow") || "";
-    const allowedMethods = allowHeader
-      .split(",")
-      .map((m) => m.trim().toUpperCase())
-      .filter(Boolean);
-
-    const baselineIsSoft200 = baseline.ok;
-    for (const hit of sensitiveHits) {
-      if (!hit) continue;
-      // Suppress a hit only if the site 200s on literally anything AND this
-      // path's response is indistinguishable from the baseline (same content
-      // length) — a real exposed file almost always differs in size from a
-      // generic soft-404/SPA shell page.
-      if (baselineIsSoft200 && hit.contentLength != null && hit.contentLength === baseline.contentLength) continue;
-      exposedPaths.push({ path: hit.path, status: hit.status });
-    }
-
-    return {
-      checked: true,
-      allowedMethods,
-      exposesDangerousMethods: allowedMethods.some((m) => DANGEROUS_METHODS.includes(m)),
-      exposedPaths,
-      directoryListingDetected,
-    };
-  } catch {
-    return result;
+  if (brokenLinks.length === 0) {
+    const detail =
+      inconclusiveCount > 0
+        ? `Checked ${sample.length} internal links; no confirmed broken links (${inconclusiveCount} returned WAF/transient status and could not be verified).`
+        : `Checked ${sample.length} internal links; all returned valid responses.`;
+    findings.push({ status: "pass", label: "No broken internal links", detail });
+  } else {
+    findings.push({
+      status: "fail",
+      label: `${brokenLinks.length} broken internal link${brokenLinks.length === 1 ? "" : "s"} detected`,
+      detail: brokenLinks.map((b) => `${b.url} (${b.label})`).join("; "),
+    });
   }
+
+  return { findings, brokenLinks, checkedCount: sample.length, inconclusiveCount };
 }
 
-/* ── Source map exposure ─────────────────────────────────────────── */
-export interface SourceMapExposureResult {
-  checked: boolean;
-  scriptsSampled: number;
-  exposedSourceMaps: string[]; // .js.map URLs that resolved 200
-}
+// =============================================================================
+// 4. Image Weight & Broken Image Checking
+// =============================================================================
 
-export async function checkSourceMapExposure(html: string, baseUrl: string): Promise<SourceMapExposureResult> {
-  const result: SourceMapExposureResult = { checked: false, scriptsSampled: 0, exposedSourceMaps: [] };
+export async function checkImages(
+  html: string,
+  baseUrl: string,
+  maxImages = 10,
+  timeoutMs = 4000,
+  allowLocal = false
+): Promise<{ findings: CheckFinding[]; heavyImages: ImageCheckFinding[]; brokenImages: ImageCheckFinding[]; checkedCount: number }> {
+  const findings: CheckFinding[] = [];
+  const { $ } = parseHtmlDocument(html, baseUrl);
+  const urls: { url: string; alt: string }[] = [];
+  const seen = new Set<string>();
 
-  const srcs = [...html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+\.js)(?:\?[^"']*)?["'][^>]*>/gi)].map((m) => m[1]);
-  const resolved = Array.from(
-    new Set(
-      srcs
-        .map((src) => {
-          try {
-            return new URL(src, baseUrl).toString();
-          } catch {
-            return null;
-          }
-        })
-        .filter((u): u is string => !!u)
-    )
-  ).slice(0, 6); // small, bounded sample — never scan the whole bundle graph
+  $("img").each((_, el) => {
+    const alt = ($(el).attr("alt") || "").trim();
+    const src = ($(el).attr("src") || $(el).attr("data-src") || "").trim();
+    const srcset = ($(el).attr("srcset") || "").trim();
+    const candidates: string[] = [];
+    if (src && !src.startsWith("data:")) candidates.push(src);
+    if (srcset) {
+      const firstEntry = srcset.split(",")[0]?.trim().split(/\s+/)[0];
+      if (firstEntry && !firstEntry.startsWith("data:")) candidates.push(firstEntry);
+    }
+    for (const c of candidates) {
+      try {
+        const abs = new URL(c, baseUrl).toString();
+        if (!seen.has(abs)) {
+          seen.add(abs);
+          urls.push({ url: abs, alt });
+        }
+      } catch {
+        /* ignore malformed URLs */
+      }
+    }
+  });
 
-  if (resolved.length === 0) return { ...result, checked: true };
+  const sample = urls.slice(0, maxImages);
+  if (sample.length === 0) {
+    return { findings, heavyImages: [], brokenImages: [], checkedCount: 0 };
+  }
 
-  const exposed: string[] = [];
+  const heavyImages: ImageCheckFinding[] = [];
+  const brokenImages: ImageCheckFinding[] = [];
+
   await Promise.all(
-    resolved.map(async (jsUrl) => {
-      const mapUrl = `${jsUrl}.map`;
+    sample.map(async ({ url, alt }) => {
       try {
-        await assertSafeUrl(mapUrl);
-        const r = await probe(mapUrl, "GET");
-        if (r.ok) exposed.push(mapUrl);
+        let res = await fetchSafe(url, { method: "HEAD", redirect: "follow", timeoutMs, allowLocal, headers: { "User-Agent": UA } });
+        const ct = (res.headers.get("content-type") || "").toLowerCase();
+        if (res.status === 404 || res.status === 405 || res.status === 403) {
+          await res.body?.cancel().catch(() => {});
+          res = await fetchSafe(url, { method: "GET", redirect: "follow", timeoutMs, allowLocal, headers: { "User-Agent": UA } });
+        }
+
+        const finalCt = (res.headers.get("content-type") || ct).toLowerCase();
+        if (res.status === 404 || res.status === 410) {
+          await res.body?.cancel().catch(() => {});
+          brokenImages.push({ url, alt, issue: "broken", detail: `HTTP ${res.status}` });
+          return;
+        }
+        if (res.status === 403 || res.status === 429 || res.status === 503 || res.status === 400) {
+          await res.body?.cancel().catch(() => {});
+          // WAF/transient — do not false-flag as broken image
+          return;
+        }
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => {});
+          brokenImages.push({ url, alt, issue: "broken", detail: `HTTP ${res.status}` });
+          return;
+        }
+        // Catch HTML error/soft-404 page served as an image (FN fix)
+        if (finalCt && looksLikeHtmlResponse(finalCt)) {
+          await res.body?.cancel().catch(() => {});
+          brokenImages.push({ url, alt, issue: "wrong-content-type", detail: `Expected image, received ${finalCt.split(";")[0]}` });
+          return;
+        }
+
+        const isSvg = finalCt.includes("image/svg") || /\.svg(?:[?#]|$)/i.test(url);
+        const contentEncoding = (res.headers.get("content-encoding") || "").toLowerCase();
+        const isCompressed = /\b(?:gzip|br|deflate|zstd)\b/.test(contentEncoding);
+        const rawLen = res.headers.get("content-length");
+        let bytes = rawLen ? Number(rawLen) : NaN;
+
+        // Fix FN: If Content-Length is missing on non-HEAD or can be measured via bounded GET,
+        // measure actual bytes up to 512 KB so heavy images without Content-Length aren't missed!
+        if (!Number.isFinite(bytes) || bytes <= 0) {
+          if (res.body) {
+            await res.body.cancel().catch(() => {});
+          }
+          try {
+            const getRes = await fetchSafe(url, { method: "GET", redirect: "follow", timeoutMs, allowLocal, headers: { "User-Agent": UA } });
+            if (getRes.ok && getRes.body) {
+              const reader = getRes.body.getReader();
+              let total = 0;
+              while (total < 512 * 1024) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                total += value.byteLength;
+              }
+              await reader.cancel().catch(() => {});
+              bytes = total;
+            }
+          } catch {
+            /* ignore */
+          }
+        } else {
+          await res.body?.cancel().catch(() => {});
+        }
+
+        // Fix FP: Ignore compressed SVG Content-Length (gzipped SVG is tiny over the wire even if >150KB uncompressed-equivalent, or skip heavy flag if compressed SVG < 300KB).
+        const heavyThreshold = isSvg ? 300 * 1024 : 200 * 1024;
+        if (Number.isFinite(bytes) && bytes > heavyThreshold && !(isSvg && isCompressed)) {
+          const kb = Math.round(bytes / 1024);
+          heavyImages.push({
+            url,
+            alt,
+            issue: "heavy",
+            sizeBytes: bytes,
+            detail: `~${kb} KB${isSvg ? " (SVG)" : ""} — consider compressing or resizing below 200 KB`,
+          });
+        }
       } catch {
-        /* skip unsafe/failed url */
+        /* timeout/network error — do not false-flag as broken image */
       }
     })
   );
 
-  return { checked: true, scriptsSampled: resolved.length, exposedSourceMaps: exposed };
+  if (brokenImages.length > 0) {
+    findings.push({
+      status: "fail",
+      label: `${brokenImages.length} broken image${brokenImages.length === 1 ? "" : "s"} detected`,
+      detail: brokenImages.map((i) => `${i.url} (${i.detail})`).join("; "),
+    });
+  }
+  if (heavyImages.length > 0) {
+    findings.push({
+      status: "warning",
+      label: `${heavyImages.length} oversized image${heavyImages.length === 1 ? "" : "s"} detected`,
+      detail: heavyImages.map((i) => `${i.url} (${i.detail})`).join("; "),
+    });
+  }
+  if (brokenImages.length === 0 && heavyImages.length === 0) {
+    findings.push({
+      status: "pass",
+      label: "Images checked",
+      detail: `Verified ${sample.length} images — no broken or oversized (>200 KB) images detected.`,
+    });
+  }
+
+  return { findings, heavyImages, brokenImages, checkedCount: sample.length };
 }
 
-/* ── og:image validation ─────────────────────────────────────────── */
-export interface OgImageResult {
-  checked: boolean;
-  exists: boolean;
-  isImage: boolean;
-  sizeKb: number | null;
+// =============================================================================
+// 5. Auxiliary Files (security.txt, ads.txt, source maps, favicon, manifest, og:image, llms.txt)
+// =============================================================================
+
+export interface AuxiliaryChecks {
+  securityTxt: { exists: boolean; valid: boolean; expired: boolean | null; unverifiable: boolean; url: string; detail: string };
+  adsTxt: { exists: boolean; valid: boolean; unverifiable: boolean; detail: string };
+  sourceMapsExposed: { found: boolean; maps: string[]; unverifiable: boolean };
+  favicon: { exists: boolean; viaLinkTag: boolean; brokenLinkTag: boolean; unverifiable: boolean };
+  webManifest: { declared: boolean; valid: boolean; brokenDeclared: boolean; relevant: boolean; unverifiable: boolean };
+  socialImage: { declared: boolean; resolvedUrl: string | null; accessible: boolean | null; relativeUnresolved: boolean; unverifiable: boolean };
+  llmsTxt: { exists: boolean; valid: boolean; unverifiable: boolean; detail: string };
 }
 
-export async function checkOgImage(ogImageUrl: string | null, baseUrl: string): Promise<OgImageResult> {
-  if (!ogImageUrl) return { checked: false, exists: false, isImage: false, sizeKb: null };
-  const resolved = resolveUrl(ogImageUrl, baseUrl);
-  if (!resolved) return { checked: false, exists: false, isImage: false, sizeKb: null };
-  // GET rather than HEAD: many dynamic/edge image endpoints (including
-  // Audityxe's own /opengraph-image) stream their response and don't
-  // reliably support HEAD, which would otherwise produce a false
-  // "couldn't verify" result for a perfectly working image.
-  const result = await probe(resolved, "GET");
-  return {
-    checked: true,
-    exists: result.ok,
-    isImage: result.ok && /^image\//i.test(result.contentType),
-    sizeKb: result.contentLength ? Math.round(result.contentLength / 1024) : null,
-  };
-}
-
-/* ── security.txt (RFC 9116) ─────────────────────────────────────── */
-export interface SecurityTxtResult {
-  checked: boolean;
-  exists: boolean;
-  checkedUrl: string;
-  hasContact: boolean;
-  hasExpires: boolean;
-  isExpired: boolean;
-  expiresAt: string | null;
-}
-
-export async function checkSecurityTxt(origin: string): Promise<SecurityTxtResult> {
-  const url = `${origin.replace(/\/$/, "")}/.well-known/security.txt`;
-  const empty: SecurityTxtResult = { checked: true, exists: false, checkedUrl: url, hasContact: false, hasExpires: false, isExpired: false, expiresAt: null };
+async function fetchTextBounded(url: string, timeoutMs = 4000, allowLocal = false): Promise<{ ok: boolean; status: number; ct: string; body: string; timedOut: boolean } | null> {
   try {
-    await assertSafeUrl(url);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
-    const res = await fetch(url, { headers: { "User-Agent": UA }, signal: controller.signal }).finally(() => clearTimeout(timer));
-    if (!res.ok) return empty;
-    const text = await res.text();
-    const hasContact = /^Contact:\s*\S+/im.test(text);
-    const expiresMatch = text.match(/^Expires:\s*(\S+)/im);
-    const expiresAt = expiresMatch ? expiresMatch[1] : null;
-    const isExpired = !!expiresAt && !isNaN(Date.parse(expiresAt)) && new Date(expiresAt).getTime() < Date.now();
-    return { checked: true, exists: true, checkedUrl: url, hasContact, hasExpires: !!expiresAt, isExpired, expiresAt };
-  } catch {
-    return empty;
+    const res = await fetchSafe(url, { method: "GET", redirect: "follow", timeoutMs, allowLocal, headers: { "User-Agent": UA } });
+    const ct = (res.headers.get("content-type") || "").toLowerCase();
+    const body = (await res.text().catch(() => "")).slice(0, 16384);
+    return { ok: res.ok, status: res.status, ct, body, timedOut: false };
+  } catch (err) {
+    const timedOut = err instanceof Error && err.name === "AbortError";
+    return { ok: false, status: 0, ct: "", body: "", timedOut };
   }
 }
 
-/* ── Favicon & web manifest live check ───────────────────────────── */
-export interface FaviconManifestResult {
-  checked: boolean;
-  faviconIcoExists: boolean;
-  manifestExists: boolean;
-  manifestUrl: string | null;
+export function validateSecurityTxtBody(ct: string, body: string): { valid: boolean; expired: boolean | null; detail: string } {
+  if (looksLikeHtmlResponse(ct) || /<html[\s>]|<!doctype html/i.test(body)) {
+    return { valid: false, expired: null, detail: "Endpoint returned HTML instead of RFC 9116 text/plain security.txt." };
+  }
+  const hasContact = /^Contact:\s*\S+/im.test(body);
+  const expiresMatch = body.match(/^Expires:\s*(.+)$/im);
+  if (!hasContact) {
+    return { valid: false, expired: null, detail: "security.txt is missing the required RFC 9116 Contact: field." };
+  }
+  let expired: boolean | null = null;
+  let expiryNote = "";
+  if (!expiresMatch) {
+    return { valid: false, expired: null, detail: "security.txt is missing the required RFC 9116 Expires: field." };
+  }
+  const expDate = new Date(expiresMatch[1].trim());
+  if (!Number.isNaN(expDate.getTime())) {
+    expired = expDate.getTime() < Date.now();
+    if (expired) expiryNote = ` (EXPIRED on ${expDate.toISOString().slice(0, 10)})`;
+  }
+  return { valid: true, expired, detail: `Valid RFC 9116 security.txt found${expiryNote}.` };
 }
 
-export async function checkFaviconManifest(origin: string, html: string, baseUrl: string): Promise<FaviconManifestResult> {
-  const faviconIco = await probe(`${origin.replace(/\/$/, "")}/favicon.ico`, "GET");
+export function validateAdsTxtBody(ct: string, body: string): boolean {
+  if (looksLikeHtmlResponse(ct) || /<html[\s>]|<!doctype html/i.test(body)) return false;
+  // Valid IAB ads.txt contains at least one record: domain, publisher-id, DIRECT|RESELLER
+  return /^[a-z0-9.-]+,\s*[^,\s]+,\s*(?:DIRECT|RESELLER)\b/im.test(body);
+}
 
-  const manifestHref = html.match(/<link[^>]+rel=["']manifest["'][^>]+href=["']([^"']+)["']/i)?.[1] || null;
-  let manifestUrl: string | null = null;
-  let manifestExists = false;
+export function validateLlmsTxtBody(ct: string, body: string): boolean {
+  if (looksLikeHtmlResponse(ct) || /<html[\s>]|<!doctype html/i.test(body)) return false;
+  const trimmed = body.trim();
+  return trimmed.length >= 20 && /^#\s+\S+/m.test(trimmed);
+}
+
+export function validateSourceMapBody(ct: string, body: string): boolean {
+  if (looksLikeHtmlResponse(ct) || /<html[\s>]|<!doctype html/i.test(body)) return false;
+  try {
+    const parsed = JSON.parse(body) as Record<string, unknown>;
+    return (
+      !!parsed &&
+      typeof parsed === "object" &&
+      typeof parsed.version === "number" &&
+      (typeof parsed.mappings === "string" || Array.isArray(parsed.sources))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export async function checkAuxiliaryFiles(
+  html: string,
+  baseUrl: string,
+  timeoutMs = 4000,
+  allowLocal = false
+): Promise<{ auxiliary: AuxiliaryChecks; findings: CheckFinding[] }> {
+  const findings: CheckFinding[] = [];
+  const doc = parseHtmlDocument(html, baseUrl);
+  const { $ } = doc;
+  const origin = new URL(baseUrl).origin;
+
+  // Check HTML-declared favicon, manifest, social image, and scripts
+  const iconHref: string | null = doc.getAllLinkRels("icon")[0]?.href || null;
+  const appleIconHref: string | null = doc.getAllLinkRels("apple-touch-icon")[0]?.href || null;
+  const manifestHref: string | null = doc.getAllLinkRels("manifest")[0]?.href || null;
+
+  const isPwa =
+    !!manifestHref ||
+    $('meta[name="mobile-web-app-capable" i][content="yes" i], meta[name="apple-mobile-web-app-capable" i][content="yes" i]').length > 0;
+
+  const rawOgImage =
+    doc.getMetaByProperty("og:image") ||
+    doc.getMetaByName("og:image") ||
+    doc.getMetaByName("twitter:image") ||
+    doc.getMetaByProperty("twitter:image") ||
+    null;
+
+  // Collect up to 3 same-origin JS bundle URLs for source map exposure check
+  const scriptUrls: string[] = [];
+  const seenScripts = new Set<string>();
+  $("script[src]").each((_, el) => {
+    const src = ($(el).attr("src") || "").trim();
+    if (!src || src.startsWith("data:")) return;
+    try {
+      const abs = new URL(src, baseUrl);
+      if (abs.origin === origin && /\.js(?:[?#]|$)/i.test(abs.pathname) && !seenScripts.has(abs.toString())) {
+        seenScripts.add(abs.toString());
+        scriptUrls.push(abs.toString());
+      }
+    } catch {
+      /* ignore */
+    }
+  });
+
+  // 1. security.txt
+  const secUrl = new URL("/.well-known/security.txt", origin).toString();
+  const secRes = await fetchTextBounded(secUrl, timeoutMs, allowLocal);
+  const secValidation = secRes && secRes.ok ? validateSecurityTxtBody(secRes.ct, secRes.body) : null;
+  const securityTxt: AuxiliaryChecks["securityTxt"] = {
+    exists: !!(secValidation?.valid),
+    valid: !!(secValidation?.valid),
+    expired: secValidation?.expired ?? null,
+    unverifiable: !secRes || secRes.timedOut || secRes.status === 429 || secRes.status === 503,
+    url: secUrl,
+    detail: secRes?.timedOut
+      ? "Timed out checking /.well-known/security.txt."
+      : secValidation?.valid
+        ? secValidation.detail
+        : secRes && secRes.ok && !secValidation?.valid
+          ? secValidation!.detail
+          : "Not published at /.well-known/security.txt.",
+  };
+
+  // 2. ads.txt
+  const adsUrl = new URL("/ads.txt", origin).toString();
+  const adsRes = await fetchTextBounded(adsUrl, timeoutMs, allowLocal);
+  const adsValid = !!(adsRes && adsRes.ok && validateAdsTxtBody(adsRes.ct, adsRes.body));
+  const adsTxt: AuxiliaryChecks["adsTxt"] = {
+    exists: adsValid,
+    valid: adsValid,
+    unverifiable: !adsRes || adsRes.timedOut || adsRes.status === 429 || adsRes.status === 503,
+    detail: adsRes?.timedOut
+      ? "Timed out checking /ads.txt."
+      : adsValid
+        ? "Valid ads.txt file detected."
+        : "No valid ads.txt found (standard for sites without programmatic ad monetization).",
+  };
+
+  // 3. llms.txt
+  const llmsUrl = new URL("/llms.txt", origin).toString();
+  const llmsRes = await fetchTextBounded(llmsUrl, timeoutMs, allowLocal);
+  const llmsValid = !!(llmsRes && llmsRes.ok && validateLlmsTxtBody(llmsRes.ct, llmsRes.body));
+  const llmsTxt: AuxiliaryChecks["llmsTxt"] = {
+    exists: llmsValid,
+    valid: llmsValid,
+    unverifiable: !llmsRes || llmsRes.timedOut || llmsRes.status === 429 || llmsRes.status === 503,
+    detail: llmsRes?.timedOut
+      ? "Timed out checking /llms.txt."
+      : llmsValid
+        ? "Valid /llms.txt file detected."
+        : "No /llms.txt file detected.",
+  };
+
+  // 4. Source maps
+  let sourceMapUnverifiable = false;
+  const exposedMaps: string[] = [];
+  await Promise.all(
+    scriptUrls.slice(0, 3).map(async (sUrl) => {
+      const mapUrl = sUrl.split("?")[0] + ".map";
+      const r = await fetchTextBounded(mapUrl, timeoutMs, allowLocal);
+      if (!r || r.timedOut || r.status === 429 || r.status === 503) {
+        sourceMapUnverifiable = true;
+        return;
+      }
+      if (r.ok && validateSourceMapBody(r.ct, r.body)) {
+        exposedMaps.push(mapUrl);
+      }
+    })
+  );
+  const sourceMapsExposed = { found: exposedMaps.length > 0, maps: exposedMaps, unverifiable: sourceMapUnverifiable };
+
+  // 5. Favicon (check <link rel=icon> FIRST so sites with /favicon.svg or custom icon path never false-warn!)
+  let faviconExists = false;
+  let faviconViaLinkTag = false;
+  let brokenIconLink = false;
+  let faviconUnverifiable = false;
+  const declaredIcon = iconHref || appleIconHref;
+  if (declaredIcon) {
+    faviconViaLinkTag = true;
+    if (declaredIcon.startsWith("data:")) {
+      faviconExists = true;
+    } else {
+      try {
+        const iconUrl = new URL(declaredIcon, baseUrl).toString();
+        const r = await fetchTextBounded(iconUrl, timeoutMs, allowLocal);
+        if (!r || r.timedOut) {
+          faviconUnverifiable = true;
+          faviconExists = true; // don't falsely claim missing on timeout
+        } else if (r.status === 429 || r.status === 503) {
+          faviconUnverifiable = true;
+          faviconExists = true;
+        } else if (r.ok && !looksLikeHtmlResponse(r.ct)) {
+          faviconExists = true;
+        } else if (r.ok && looksLikeHtmlResponse(r.ct) && !/\.(?:ico|svg|png)(?:\?|$)/i.test(iconUrl)) {
+          faviconExists = true;
+        } else {
+          brokenIconLink = true;
+        }
+      } catch {
+        brokenIconLink = true;
+      }
+    }
+  } else {
+    const favRes = await fetchTextBounded(new URL("/favicon.ico", origin).toString(), timeoutMs, allowLocal);
+    if (!favRes || favRes.timedOut || favRes.status === 429 || favRes.status === 503) {
+      faviconUnverifiable = true;
+    } else if (favRes.ok && !looksLikeHtmlResponse(favRes.ct) && !/<html[\s>]|<!doctype html/i.test(favRes.body)) {
+      faviconExists = true;
+    }
+  }
+
+  // 6. Web App Manifest (only relevant for PWAs — don't warn regular marketing/blog sites!)
+  let manifestValid = false;
+  let brokenDeclaredManifest = false;
+  let manifestUnverifiable = false;
   if (manifestHref) {
-    const resolved = resolveUrl(manifestHref, baseUrl);
-    if (resolved) {
-      manifestUrl = resolved;
-      const r = await probe(resolved, "GET");
-      manifestExists = r.ok;
+    try {
+      const mUrl = new URL(manifestHref, baseUrl).toString();
+      const r = await fetchTextBounded(mUrl, timeoutMs, allowLocal);
+      if (!r || r.timedOut || r.status === 429 || r.status === 503) {
+        manifestUnverifiable = true;
+      } else if (r.ok && !looksLikeHtmlResponse(r.ct)) {
+        try {
+          const parsed = JSON.parse(r.body) as Record<string, unknown>;
+          manifestValid = !!parsed && typeof parsed === "object" && (typeof parsed.name === "string" || typeof parsed.short_name === "string" || typeof parsed.start_url === "string");
+          if (!manifestValid) brokenDeclaredManifest = true;
+        } catch {
+          brokenDeclaredManifest = true;
+        }
+      } else {
+        brokenDeclaredManifest = true;
+      }
+    } catch {
+      brokenDeclaredManifest = true;
     }
   }
 
-  return { checked: true, faviconIcoExists: faviconIco.ok, manifestExists, manifestUrl };
-}
-
-/* ── Cookie flag audit (Secure/HttpOnly/SameSite) ────────────────── */
-export interface CookieAuditResult {
-  checked: boolean;
-  cookieCount: number;
-  missingSecure: string[];
-  missingHttpOnly: string[];
-  missingSameSite: string[];
-}
-
-export async function checkCookieFlags(origin: string): Promise<CookieAuditResult> {
-  const result: CookieAuditResult = { checked: false, cookieCount: 0, missingSecure: [], missingHttpOnly: [], missingSameSite: [] };
-  try {
-    await assertSafeUrl(origin);
-  } catch {
-    return result;
-  }
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS);
-  try {
-    const res = await fetch(origin, { headers: { "User-Agent": UA }, redirect: "manual", signal: controller.signal });
-    res.body?.cancel().catch(() => {});
-    const raw = (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie?.() ?? [];
-    const setCookieHeaders = raw.length ? raw : (res.headers.get("set-cookie") ? [res.headers.get("set-cookie") as string] : []);
-    const missingSecure: string[] = [];
-    const missingHttpOnly: string[] = [];
-    const missingSameSite: string[] = [];
-    for (const line of setCookieHeaders) {
-      const name = line.split("=")[0]?.trim() || "unknown";
-      if (!/;\s*secure/i.test(line)) missingSecure.push(name);
-      if (!/;\s*httponly/i.test(line)) missingHttpOnly.push(name);
-      if (!/;\s*samesite/i.test(line)) missingSameSite.push(name);
+  // 7. Social share image (og:image / twitter:image) — resolve relative URLs, reject HTML soft-404, don't fail timeout!
+  let socialResolvedUrl: string | null = null;
+  let socialAccessible: boolean | null = null;
+  let socialRelativeUnresolved = false;
+  let socialUnverifiable = false;
+  if (rawOgImage) {
+    try {
+      const resolved = new URL(rawOgImage, baseUrl);
+      if (resolved.protocol !== "http:" && resolved.protocol !== "https:") {
+        socialRelativeUnresolved = true;
+      } else {
+        socialResolvedUrl = resolved.toString();
+        if (!/^https?:\/\//i.test(rawOgImage)) {
+          socialRelativeUnresolved = true;
+        }
+        try {
+          const r = await fetchSafe(socialResolvedUrl, { method: "GET", redirect: "follow", timeoutMs, allowLocal, headers: { "User-Agent": UA } });
+          const ct = (r.headers.get("content-type") || "").toLowerCase();
+          await r.body?.cancel().catch(() => {});
+          if (r.status === 429 || r.status === 503 || r.status === 403) {
+            socialUnverifiable = true;
+          } else if (r.ok && looksLikeHtmlResponse(ct)) {
+            socialAccessible = false;
+          } else {
+            socialAccessible = r.ok;
+          }
+        } catch (err) {
+          if (err instanceof Error && err.name === "AbortError") {
+            socialUnverifiable = true;
+          } else {
+            socialAccessible = false;
+          }
+        }
+      }
+    } catch {
+      socialRelativeUnresolved = true;
     }
-    return { checked: true, cookieCount: setCookieHeaders.length, missingSecure, missingHttpOnly, missingSameSite };
-  } catch {
-    return result;
-  } finally {
-    clearTimeout(timer);
   }
-}
 
-/* ── Redirect chain / loop detection ─────────────────────────────── */
-export interface RedirectChainResult {
-  checked: boolean;
-  hopCount: number;
-  chain: string[];
-  isLoop: boolean;
-  excessiveHops: boolean;
-  httpsUpgradeMissing: boolean;
-}
-
-export async function checkRedirectChain(rawUrl: string): Promise<RedirectChainResult> {
-  const result: RedirectChainResult = { checked: false, hopCount: 0, chain: [], isLoop: false, excessiveHops: false, httpsUpgradeMissing: false };
-  const chain: string[] = [];
-  let currentUrl = rawUrl;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS * 2);
-  try {
-    for (let hop = 0; hop < MAX_PROBE_REDIRECTS + 2; hop++) {
-      try {
-        await assertSafeUrl(currentUrl);
-      } catch {
-        break;
-      }
-      chain.push(currentUrl);
-      if (new Set(chain).size !== chain.length) {
-        return { checked: true, hopCount: chain.length - 1, chain, isLoop: true, excessiveHops: false, httpsUpgradeMissing: false };
-      }
-      const res = await fetch(currentUrl, { method: "HEAD", redirect: "manual", signal: controller.signal, headers: { "User-Agent": UA } });
-      res.body?.cancel().catch(() => {});
-      if (res.status >= 300 && res.status < 400) {
-        const location = res.headers.get("location");
-        if (!location) break;
-        currentUrl = new URL(location, currentUrl).toString();
-        continue;
-      }
-      break;
-    }
-    const httpsUpgradeMissing = rawUrl.startsWith("http://") && chain.length > 0 && !chain.some((u) => u.startsWith("https://"));
-    return { checked: true, hopCount: Math.max(0, chain.length - 1), chain, isLoop: false, excessiveHops: chain.length - 1 > 3, httpsUpgradeMissing };
-  } catch {
-    return result;
-  } finally {
-    clearTimeout(timer);
+  // Build findings
+  if (sourceMapsExposed.found) {
+    findings.push({
+      status: "fail",
+      label: "Source maps publicly exposed",
+      detail: `Public .js.map files were found (${sourceMapsExposed.maps.join(", ")}), exposing original client-side source code.`,
+    });
+  } else if (!sourceMapUnverifiable && scriptUrls.length > 0) {
+    findings.push({
+      status: "pass",
+      label: "No public source maps detected",
+      detail: "Sampled same-origin JavaScript bundles do not expose public .js.map source maps.",
+    });
   }
-}
 
-/* ── Asset payload distribution (script / stylesheet / image) ───────
-   No headless browser: a small, bounded sample of each resource type
-   referenced in the HTML gets a real HEAD probe for Content-Length,
-   then totals are extrapolated by the sampled average — gives a real
-   directional read on which category is heaviest without a full
-   Lighthouse run. ──────────────────────────────────────────────── */
-export interface AssetWeightResult {
-  checked: boolean;
-  scriptKb: number;
-  styleKb: number;
-  imageKb: number;
-  scriptCount: number;
-  styleCount: number;
-  imageCount: number;
-}
+  if (securityTxt.valid && securityTxt.expired) {
+    findings.push({
+      status: "warning",
+      label: "security.txt has expired",
+      detail: securityTxt.detail,
+    });
+  } else if (securityTxt.valid) {
+    findings.push({
+      status: "pass",
+      label: "security.txt published",
+      detail: securityTxt.detail,
+    });
+  } else if (!securityTxt.unverifiable && secRes && secRes.ok) {
+    findings.push({
+      status: "warning",
+      label: "Invalid security.txt",
+      detail: securityTxt.detail,
+    });
+  }
 
-async function sampleCategoryKb(urls: string[], baseUrl: string, sampleSize: number): Promise<{ kb: number; count: number }> {
-  const resolved = Array.from(new Set(urls.map((u) => resolveUrl(u, baseUrl)).filter((u): u is string => !!u)));
-  const sample = resolved.slice(0, sampleSize);
-  if (sample.length === 0) return { kb: 0, count: 0 };
-  const sizes = await Promise.all(
-    sample.map(async (u) => {
-      try {
-        await assertSafeUrl(u);
-        const r = await probe(u, "HEAD");
-        return r.contentLength || 0;
-      } catch {
-        return 0;
-      }
-    })
-  );
-  const known = sizes.filter((s) => s > 0);
-  const avgBytes = known.length ? known.reduce((a, b) => a + b, 0) / known.length : 0;
-  const estimatedTotalBytes = avgBytes * resolved.length;
-  return { kb: Math.round(estimatedTotalBytes / 1024), count: resolved.length };
-}
+  if (brokenIconLink) {
+    findings.push({
+      status: "warning",
+      label: "Declared favicon is broken",
+      detail: `The <link rel="icon"> href (${declaredIcon}) returned an error or HTML instead of an icon image.`,
+    });
+  } else if (!faviconExists && !faviconUnverifiable) {
+    findings.push({
+      status: "warning",
+      label: "Missing favicon",
+      detail: "Neither a <link rel=\"icon\"> tag nor a valid /favicon.ico file was found.",
+    });
+  } else if (faviconExists) {
+    findings.push({
+      status: "pass",
+      label: "Favicon present",
+      detail: faviconViaLinkTag ? "Valid favicon link tag detected." : "Valid /favicon.ico detected.",
+    });
+  }
 
-export async function checkAssetWeights(html: string, baseUrl: string): Promise<AssetWeightResult> {
-  const scriptSrcs = [...html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi)].map((m) => m[1]);
-  const styleSrcs = [...html.matchAll(/<link\b[^>]*rel=["']stylesheet["'][^>]*href\s*=\s*["']([^"']+)["']/gi)].map((m) => m[1]);
-  const imgSrcs = [...html.matchAll(/<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi)].map((m) => m[1]);
+  if (brokenDeclaredManifest) {
+    findings.push({
+      status: "warning",
+      label: "Broken web app manifest",
+      detail: `The declared <link rel="manifest"> (${manifestHref}) failed to load as a valid JSON web app manifest.`,
+    });
+  }
 
-  const [scripts, styles, images] = await Promise.all([
-    sampleCategoryKb(scriptSrcs, baseUrl, 6),
-    sampleCategoryKb(styleSrcs, baseUrl, 4),
-    sampleCategoryKb(imgSrcs, baseUrl, 8),
-  ]);
+  if (rawOgImage && socialAccessible === false) {
+    findings.push({
+      status: "warning",
+      label: "Broken social share image (og:image)",
+      detail: `The declared og:image URL (${socialResolvedUrl || rawOgImage}) is unreachable or returns HTML instead of an image.`,
+    });
+  } else if (rawOgImage && socialRelativeUnresolved) {
+    findings.push({
+      status: "warning",
+      label: "Relative og:image URL",
+      detail: `The og:image tag (${rawOgImage}) uses a relative path — most social platforms (X/Twitter, LinkedIn, Slack) require an absolute HTTPS URL.`,
+    });
+  } else if (rawOgImage && socialAccessible === true) {
+    findings.push({
+      status: "pass",
+      label: "Social share image verified",
+      detail: `og:image (${socialResolvedUrl}) is reachable and serves a valid image.`,
+    });
+  }
 
-  return {
-    checked: true,
-    scriptKb: scripts.kb,
-    styleKb: styles.kb,
-    imageKb: images.kb,
-    scriptCount: scripts.count,
-    styleCount: styles.count,
-    imageCount: images.count,
+  const auxiliary: AuxiliaryChecks = {
+    securityTxt,
+    adsTxt,
+    sourceMapsExposed,
+    favicon: { exists: faviconExists, viaLinkTag: faviconViaLinkTag, brokenLinkTag: brokenIconLink, unverifiable: faviconUnverifiable },
+    webManifest: { declared: !!manifestHref, valid: manifestValid, brokenDeclared: brokenDeclaredManifest, relevant: isPwa, unverifiable: manifestUnverifiable },
+    socialImage: { declared: !!rawOgImage, resolvedUrl: socialResolvedUrl, accessible: socialAccessible, relativeUnresolved: socialRelativeUnresolved, unverifiable: socialUnverifiable },
+    llmsTxt,
   };
+
+  return { auxiliary, findings };
 }

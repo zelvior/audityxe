@@ -29,8 +29,19 @@ export default function CruxFieldData({ crux }: { crux: CruxSummary }) {
         <div className="glass rounded-card p-4 sm:p-5 text-sm text-text-secondary">
           <p className="font-semibold text-text-primary mb-1">Real-world Core Web Vitals</p>
           <p>
-            Not enough recorded Chrome traffic for Google to publish field data on this origin yet.
+            Not enough recorded Chrome traffic for Google to publish field data on this URL or origin yet.
             The lab-based metrics above are the best available signal for now.
+          </p>
+        </div>
+      );
+    }
+    if (crux.reason === "not_enabled") {
+      return (
+        <div className="glass rounded-card p-4 sm:p-5 text-sm text-text-secondary">
+          <p className="font-semibold text-text-primary mb-1">Real-world Core Web Vitals</p>
+          <p>
+            Your Google Cloud API key does not have the Chrome UX Report API enabled. Enable it in
+            Google Cloud Console to unlock real-user Chrome field data.
           </p>
         </div>
       );
@@ -42,10 +53,12 @@ export default function CruxFieldData({ crux }: { crux: CruxSummary }) {
     <div className="glass rounded-card p-4 sm:p-5">
       <div className="flex items-center justify-between mb-1">
         <p className="text-sm font-semibold">Real-world Core Web Vitals</p>
-        <span className="text-xs text-text-secondary font-mono">CrUX · past 28 days</span>
+        <span className="text-xs text-text-secondary font-mono">
+          CrUX · past 28 days{crux.scope ? ` (${crux.scope}-level)` : ""}
+        </span>
       </div>
       <p className="text-xs text-text-secondary mb-4">
-        From actual Chrome users who visited {crux.origin}, not a single simulated run — the
+        From actual Chrome users who visited {crux.scope === "url" && crux.url ? crux.url : crux.origin}, not a single simulated run — the
         higher-confidence number where it diverges from the lab metrics above.
         {crux.collectionPeriod?.lastDate && ` Last updated ${crux.collectionPeriod.lastDate}.`}
       </p>

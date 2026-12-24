@@ -1,19 +1,58 @@
-/**
- * Max crawl mode — the most thorough crawl option. Extends the deep
- * crawler's BFS approach with higher limits: 50 pages, 5 hops, 8
- * concurrent fetches, 2 retries with backoff, sitemap seeding, and an
- * 80s internal budget.
- *
- * Lazy-imported only when crawlMode === "max" is requested, so its
- * cheerio dependency never loads on the fast/deep path.
- */
-import type { SiteCrawlResult } from "./site-crawl";
-export interface MaxCrawlResult extends SiteCrawlResult {
-    engine: "max";
-    robotsRespected: boolean;
-    disallowedUrlsSkipped: number;
-    retriedRequests: number;
-    maxDepthReached: number;
-    budgetExceeded: boolean;
+export interface MaxCrawledPage {
+    url: string;
+    statusCode: number | null;
+    title: string | null;
+    metaDescription: string | null;
+    h1Count: number;
+    wordCount: number;
+    isThinContent: boolean;
+    isJsRenderedShell: boolean;
+    isNoindex: boolean;
+    canonicalUrl: string | null;
+    internalLinkCount: number;
+    brokenInternalLinks: {
+        url: string;
+        statusCode: number;
+        label: string;
+    }[];
+    missingAltCount: number;
+    discoveredVia: "seed" | "link" | "sitemap";
+    loadTimeMs: number;
+    error: string | null;
 }
-export declare function crawlSiteMax(homepageHtml: string, homepageUrl: string): Promise<MaxCrawlResult>;
+export interface MaxSiteCrawlResult {
+    crawledCount: number;
+    discoveredCount: number;
+    pageLimitReached: boolean;
+    robotsTxtFetched: boolean;
+    robotsDisallowRules: string[];
+    sitemapUrlsFound: number;
+    sitemapSeedsCrawled: number;
+    pages: MaxCrawledPage[];
+    brokenLinksTotal: number;
+    orphanUrls: string[];
+    duplicateTitles: {
+        title: string;
+        urls: string[];
+    }[];
+    duplicateDescriptions: {
+        description: string;
+        urls: string[];
+    }[];
+    thinPages: string[];
+    noindexPages: string[];
+    missingTitleCount: number;
+    missingMetaDescriptionCount: number;
+    missingH1Count: number;
+    multipleH1Count: number;
+}
+export declare function crawlSiteMax(startUrl: string, options?: {
+    mode?: "max" | "ultra";
+    pageLimit?: number;
+    budget?: number;
+    maxDepth?: number;
+    timeoutMs?: number;
+    concurrency?: number;
+    retries?: number;
+    allowLocal?: boolean;
+}): Promise<MaxSiteCrawlResult>;

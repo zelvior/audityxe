@@ -2,18 +2,6 @@
  * Audit mode configuration — single source of truth for the four crawl
  * depths. Every module, check, timeout, UI control, and export reads its
  * behavior from here so the modes can never drift apart.
- *
- * - **fast** (default): Bounded homepage sample. 6 pages, 1 hop, regex
- *   parsing, no retries. ~30s overall timeout.
- * - **deep**: Real multi-hop BFS queue. 25 pages, 3 hops, cheerio parsing,
- *   robots.txt compliance, retries. ~60-88s timeout.
- * - **max**: Maximum-coverage crawl. 50 pages, 5 hops, cheerio parsing,
- *   robots.txt compliance, 2 retries with backoff, sitemap seeding, larger
- *   concurrency. ~90-120s timeout.
- * - **ultra**: Pushes past normal auditing limits. 100 pages, 8 hops, 16
- *   concurrent fetches, 3 retries, 120s crawl budget, sitemap seeding,
- *   extended link probing. ~150-180s timeout. For sites that demand
- *   exhaustive analysis.
  */
 
 export type AuditMode = "fast" | "deep" | "max" | "ultra";
@@ -34,7 +22,7 @@ export interface AuditModeConfig {
   maxLinksPerPage: number;
   /** Internal crawl budget in ms. */
   crawlBudgetMs: number;
-  /** Whether to use cheerio (DOM) or regex parsing. */
+  /** Whether to use cheerio (DOM) parsing (true across all modes for accuracy). */
   useCheerio: boolean;
   /** Whether to fetch and enforce robots.txt. */
   respectRobots: boolean;
@@ -56,15 +44,15 @@ export const AUDIT_MODES: Record<AuditMode, AuditModeConfig> = {
   fast: {
     id: "fast",
     label: "Fast",
-    description: "Homepage sample, fastest",
+    description: "Homepage + bounded sample, fastest",
     maxPages: 6,
     maxDepth: 1,
     maxConcurrentFetches: 3,
     requestTimeoutMs: 6000,
     maxLinksPerPage: 40,
     crawlBudgetMs: 0,
-    useCheerio: false,
-    respectRobots: false,
+    useCheerio: true,
+    respectRobots: true,
     retries: 0,
     sitemapSeeding: true,
     overallTimeoutMs: 30000,
@@ -75,7 +63,7 @@ export const AUDIT_MODES: Record<AuditMode, AuditModeConfig> = {
   deep: {
     id: "deep",
     label: "Deep",
-    description: "Up to 25 pages, 3 hops, slower",
+    description: "Up to 25 pages, 3 hops, full DOM parsing",
     maxPages: 25,
     maxDepth: 3,
     maxConcurrentFetches: 5,
@@ -85,7 +73,7 @@ export const AUDIT_MODES: Record<AuditMode, AuditModeConfig> = {
     useCheerio: true,
     respectRobots: true,
     retries: 1,
-    sitemapSeeding: false,
+    sitemapSeeding: true,
     overallTimeoutMs: 60000,
     competitorTimeoutMs: 75000,
     psiTimeoutMs: 85000,
@@ -98,7 +86,7 @@ export const AUDIT_MODES: Record<AuditMode, AuditModeConfig> = {
     maxPages: 50,
     maxDepth: 5,
     maxConcurrentFetches: 8,
-    requestTimeoutMs: 8000,
+    requestTimeoutMs: 7000,
     maxLinksPerPage: 100,
     crawlBudgetMs: 80000,
     useCheerio: true,
@@ -113,11 +101,11 @@ export const AUDIT_MODES: Record<AuditMode, AuditModeConfig> = {
   ultra: {
     id: "ultra",
     label: "Ultra",
-    description: "100 pages, 8 hops, 16 concurrent, 3 retries — pushes past limits",
+    description: "Up to 100 pages, 8 hops, high concurrency",
     maxPages: 100,
     maxDepth: 8,
-    maxConcurrentFetches: 16,
-    requestTimeoutMs: 10000,
+    maxConcurrentFetches: 12,
+    requestTimeoutMs: 6000,
     maxLinksPerPage: 150,
     crawlBudgetMs: 120000,
     useCheerio: true,

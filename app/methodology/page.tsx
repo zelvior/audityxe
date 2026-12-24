@@ -64,9 +64,9 @@ export default function MethodologyPage() {
             <ul className="list-disc pl-5 space-y-1.5">
               <li><strong>Technical &amp; Metadata Health</strong> — title tag, meta description, canonical tag, viewport meta, charset, doctype.</li>
               <li><strong>SEO Foundations</strong> — heading hierarchy (one H1, logical H2/H3 order), structured data (JSON-LD), robots.txt and sitemap.xml fetched live and checked for real matches, Open Graph and Twitter Card tags.</li>
-              <li><strong>Security</strong> — HTTPS enforcement, HSTS, Content-Security-Policy, X-Frame-Options, X-Content-Type-Options, and other response headers read directly off the live HTTP response.</li>
-              <li><strong>Accessibility</strong> — image alt text coverage, form label association, color-contrast heuristics, keyboard focus visibility (flags CSS that suppresses the focus outline with no visible replacement), heading structure re-checked from an accessibility angle.</li>
-              <li><strong>UX &amp; Technical Hygiene</strong> — mobile viewport configuration, tap-target sizing signals, a sampled pass over on-page links and images to flag ones that 404 or fail to load, ads.txt presence where relevant.</li>
+              <li><strong>Security</strong> — HTTPS enforcement (including HTTPS downgrade and redirect-loop detection), HSTS, Content-Security-Policy, X-Frame-Options / CSP frame-ancestors, X-Content-Type-Options, Referrer-Policy, COOP, Permissions-Policy, active CORS reflection checks, cookie security flags, HTTP TRACE/method probes, content-verified sensitive path probes, TLS certificate/protocol strength, and DNS/SPF/DMARC/DKIM posture.</li>
+              <li><strong>Accessibility</strong> — image alt text coverage (allowing decorative <code>alt=""</code> and checking <code>&lt;input type="image"&gt;</code> and <code>&lt;area&gt;</code>), form label association across inputs/selects/textareas, DOM-based heading hierarchy, skip-to-content links, language declaration, and keyboard focus visibility (flags CSS that suppresses focus outlines without a replacement; actual rendered contrast and tap-target sizing are verified by the browser-rendered Lighthouse pass rather than static HTML heuristics).</li>
+              <li><strong>UX &amp; Technical Hygiene</strong> — mobile viewport configuration (catching user-scaling locks without false-positiving on valid decimal precision like <code>1.000</code>), broken internal links (with HEAD-to-GET fallback and WAF-aware inconclusive reporting), image weight/broken-image checks, soft-404-verified technical files (<code>robots.txt</code>, <code>ads.txt</code>, <code>security.txt</code>, <code>llms.txt</code>, favicon, source maps), and live multi-page crawl health.</li>
               <li><strong>AI Answer Engine Readiness (AEO/GEO)</strong> — a deep-audit module, not one of the six scored categories: two distinct questions — whether AI answer engines like ChatGPT, Claude, and Perplexity can actually crawl the site at all (named AI-bot rules in robots.txt, whether an <code>llms.txt</code> is present, whether the X-Robots-Tag HTTP header blocks indexing independently of the HTML meta tag, a noai/noimageai opt-out signal), and separately whether the content is actually shaped to be lifted as a direct, citable answer (FAQPage/HowTo/Speakable schema, question-phrased headings, a direct-answer opening paragraph).</li>
               <li><strong>Performance</strong> (Pro only) — a real browser-rendered pass via Google PageSpeed Insights, covering Core Web Vitals (LCP, CLS, TBT, FCP, Speed Index) rather than estimating from static HTML.</li>
             </ul>
@@ -148,27 +148,28 @@ export default function MethodologyPage() {
 
           <Section title="3. Live network requests made during a single audit">
             <ul className="list-disc list-inside space-y-1.5">
-              <li>The target page itself, with manual redirect-chain tracking (real hop count, HTTPS→HTTP downgrade detection)</li>
-              <li><code>/robots.txt</code> — existence, rules, sitemap cross-reference, and whether any named AI crawler (GPTBot, ClaudeBot, PerplexityBot, Google-Extended, etc.) is specifically blocked</li>
-              <li><code>/sitemap.xml</code> — validity, URL count, freshness data</li>
-              <li><code>/llms.txt</code> — existence and whether it has real content, for AI-answer-engine readiness</li>
-              <li><code>/ads.txt</code> — existence and entry count</li>
-              <li>Up to 10 on-page links, checked live via HEAD/GET for broken (404/410/5xx) responses</li>
-              <li>Up to 8 on-page images, checked live via HEAD for actual file size and content-type</li>
-              <li>The declared <code>og:image</code> URL, checked live to confirm it actually loads as an image</li>
-              <li>A full render of the page in real Chrome (via Google's PageSpeed Insights service) for performance, accessibility, and Core Web Vitals</li>
+              <li>The target page itself, with manual redirect-chain tracking (real hop count, loop detection, missing HTTPS upgrade, and HTTPS→HTTP downgrade detection, plus true TTFB timing)</li>
+              <li>TLS certificate handshake and legacy TLS 1.0/1.1 downgrade probe (for HTTPS sites)</li>
+              <li>DNS security lookups (NS, DNSSEC DS, CAA issuance restrictions, CNAME chain &amp; subdomain takeover fingerprints) and email authentication records (SPF, DMARC, common DKIM selectors on the apex organizational domain)</li>
+              <li><code>/robots.txt</code> — RFC 9309 rule parsing (including <code>Allow:</code> overrides and agent specificity), sitemap cross-reference, and whether named AI crawlers (GPTBot, OAI-SearchBot, ClaudeBot, PerplexityBot, Google-Extended, etc.) are blocked</li>
+              <li><code>/sitemap.xml</code> — validity and same-origin URL seeding across crawl modes (Fast: 6, Deep: 25, Max: 50, Ultra: 100 pages)</li>
+              <li><code>/llms.txt</code>, <code>/.well-known/security.txt</code> (RFC 9116 &amp; expiry), <code>/ads.txt</code> (IAB format), favicon, and public source map probes — all verified against SPA soft-404 HTML shells</li>
+              <li>Up to 20 internal links, checked live via HEAD with automatic GET fallback (and WAF-aware inconclusive classification)</li>
+              <li>Up to 10 on-page images, checked live for actual file size and content-type (including bounded byte measurement when <code>Content-Length</code> is absent)</li>
+              <li>An active cross-origin <code>Origin</code> and <code>Origin: null</code> CORS reflection probe</li>
+              <li>Optional Google PageSpeed Insights (mobile &amp; desktop Lighthouse + CrUX field data) when enabled on eligible plans</li>
             </ul>
           </Section>
 
-          <Section title="4. How the 6 category scores are calculated">
+          <Section title="4. How the 6 category scores are calculated (0–10 scale)">
             <p>
-              Each category starts from a baseline and real signals add or subtract points —
-              never randomness. For example, <strong>Technical & Metadata Health</strong> adds
-              points for a present meta description, canonical tag, HTTPS, structured data, and a
-              cross-referenced sitemap, and subtracts points for a missing robots.txt, a blanket{" "}
-              <code>Disallow: /</code>, or a <code>noindex</code> directive. The exact formulas are
-              open in the codebase (<code>lib/analyze.ts</code>) — we're not asking you to trust a
-              black box.
+              Every category score and the overall score use a consistent <strong>0–10 scale</strong>{" "}
+              (never 0–100 in the app or exports). Each category starts from a baseline and real
+              signals add or subtract points deterministically — never randomness. Deep-audit
+              modules use severity-weighted deductions where unverifiable checks (such as DNS
+              timeouts or blocked probes) are excluded from penalties rather than falsely reported
+              as failures. The exact formulas are open in the codebase (<code>lib/analyze.ts</code>,{" "}
+              <code>lib/audit-modules.ts</code>) — we're not asking you to trust a black box.
             </p>
           </Section>
 
