@@ -1,9 +1,13 @@
 /**
- * Deep, synchronous, regex-based signal extraction from already-fetched
+ * Deep, synchronous, DOM-based signal extraction from already-fetched
  * HTML. No network calls here — everything is derived from the single
  * HTML response Audityxe already has in memory. Real async probes
  * (broken links, image HEAD checks, ads.txt) live in network-checks.ts.
  */
+
+import type * as cheerio from "cheerio";
+import type { Element } from "domhandler";
+import { ParsedHtmlDocument, hasNoindexDirective, parseHtmlDocument, stripHtmlComments } from "./html-parse";
 
 export interface AccessibilitySignals {
   htmlLangValue: string | null;
@@ -25,12 +29,13 @@ export interface AccessibilitySignals {
   ariaHiddenOnBodyOrHtml: boolean;
   imagesWithGenericAlt: number;
   iframesWithoutTitle: number;
-  /** `outline: none`/`outline: 0` with no visible replacement (a
-   * `:focus`/`:focus-visible` box-shadow or border rule) found in
-   * inline <style> blocks or style="" attributes — the single most
-   * common way sites accidentally make themselves unusable by
-   * keyboard, per WCAG 2.1's focus-visibility guidance. */
+  /** `outline: none`/`outline: 0` on focusable controls with no visible
+   * `:focus`/`:focus-visible` replacement found in inline `<style>` blocks. */
   suppressesFocusOutlineWithoutReplacement: boolean;
+  /** True when external `<link rel="stylesheet">` tags exist — tells the
+   * accessibility module that focus-visible replacements or `@media`
+   * rules may live in an external stylesheet we don't fetch. */
+  hasExternalStylesheets: boolean;
 }
 
 export interface TechStackSignals {
@@ -69,10 +74,7 @@ export interface HtmlStructureSignals {
   duplicateIdCount: number;
   deprecatedTagsUsed: string[];
   commentCount: number;
-  /** More than one <title> or canonical <link> tag — technically
-   * invalid HTML, and browsers/search engines resolve the conflict
-   * unpredictably (usually "last one wins," which is rarely what was
-   * intended). */
+  /** More than one `<head> <title>` tag (excludes `<svg><title>` accessibility titles!). */
   duplicateTitleTagCount: number;
   duplicateCanonicalTagCount: number;
 }
@@ -122,6 +124,7 @@ export interface StructuredDataSignals {
   parseErrorCount: number;
   types: string[];
   hasOrganization: boolean;
+  hasAuthorEntitySchema: boolean;
   hasBreadcrumb: boolean;
   hasProduct: boolean;
   hasArticle: boolean;
@@ -134,27 +137,16 @@ export interface StructuredDataSignals {
   missingRequiredFieldsByType: Record<string, string[]>;
 }
 
-/** Signals for whether this page's content is actually structured to be
- * lifted as a direct answer by an AI answer engine or a featured
- * snippet — distinct from whether the page is crawlable at all (see
- * StructuredDataSignals/robots.txt/llms.txt for that side). */
 export interface AnswerReadinessSignals {
-  /** Headings phrased as a question ("How does X work?", "What is
-   * Y?") — the single strongest on-page (non-schema) signal that a
-   * section is answer-shaped, since it's exactly the pattern AI
-   * Overviews / featured snippets and chat answer engines pull from. */
   questionHeadingCount: number;
   questionHeadingSamples: string[];
-  /** A concise (roughly 40–320 char) paragraph sitting directly after
-   * the page's first heading — the classic "definition-first" pattern
-   * that makes a page's opening easy to lift as a direct answer. */
   hasDirectAnswerLead: boolean;
 }
 
 export interface ImageOptimizationSignals {
   total: number;
   missingDimensions: number;
-  modernFormatCount: number; // webp / avif referenced in src
+  modernFormatCount: number; // webp / avif referenced in src or srcset
   legacyFormatCount: number; // jpg / jpeg / png / gif / bmp referenced in src
   lazyLoadedCount: number;
   srcsetUsageCount: number;
@@ -167,6 +159,8 @@ export interface MobileSignals {
   viewportAllowsUserScaling: boolean;
   mediaQueryCount: number;
   responsiveClassHintCount: number;
+  hasExternalStylesheets: boolean;
+  hasContainerQueriesOrFluidCss: boolean;
   appleTouchIconCount: number;
   hasMaskIcon: boolean;
   touchIconSizes: string[];
@@ -192,6 +186,8 @@ export interface VibeCodedSignals {
   buzzwordsFound: string[];
   loremIpsumHint: boolean;
   distinctFontFamilyCount: number;
+  /** Weighted, specificity-aware score (0-16+) so single standard design choices
+   * never falsely escalate hand-crafted sites to critical. */
   totalSignalCount: number;
 }
 
@@ -235,20 +231,24 @@ export interface DeepSignals {
   linkSafety: LinkAndCrawlerSignals;
 }
 
-function attr(tag: string, name: string): string | null {
-  const m = tag.match(new RegExp(`${name}\\s*=\\s*["']([^"']*)["']`, "i"));
-  return m ? m[1] : null;
-}
-
 const ANALYTICS_PATTERNS: [RegExp, string][] = [
   [/google-analytics\.com|googletagmanager\.com\/gtag|gtag\(/i, "Google Analytics"],
   [/plausible\.io/i, "Plausible"],
+  [/_vercel\/insights|va\.vercel-scripts\.com/i, "Vercel Analytics"],
+  [/static\.cloudflareinsights\.com/i, "Cloudflare Web Analytics"],
+  [/posthog\.com|posthog-js/i, "PostHog"],
+  [/usefathom\.com|cdn\.usefathom/i, "Fathom Analytics"],
+  [/umami(?:\.is|\.js|\/script\.js)/i, "Umami"],
   [/cdn\.segment\.com/i, "Segment"],
   [/static\.hotjar\.com/i, "Hotjar"],
   [/cdn\.amplitude\.com/i, "Amplitude"],
   [/mixpanel\.com/i, "Mixpanel"],
   [/analytics\.tiktok\.com/i, "TikTok Pixel"],
   [/connect\.facebook\.net.*fbevents/i, "Meta Pixel"],
+  [/snap\.licdn\.com/i, "LinkedIn Insight Tag"],
+  [/static\.ads-twitter\.com/i, "X/Twitter Pixel"],
+  [/ct\.pinterest\.com/i, "Pinterest Tag"],
+  [/bat\.bing\.com/i, "Microsoft Clarity / Bing UET"],
   [/clarity\.ms/i, "Microsoft Clarity"],
   [/matomo\.js|piwik\.js/i, "Matomo"],
 ];
@@ -358,9 +358,10 @@ const COOKIE_CONSENT_PATTERNS: [RegExp, string][] = [
   [/cookiebot/i, "Cookiebot"],
   [/onetrust/i, "OneTrust"],
   [/termly\.io/i, "Termly"],
-  [/cookieconsent|cc-window/i, "Generic Cookie Consent"],
+  [/cookieconsent|cc-window|cookie-banner|cookie-consent/i, "Generic Cookie Consent"],
   [/usercentrics/i, "Usercentrics"],
   [/quantcast\.mgr\.consensu\.org|quantcast choice/i, "Quantcast Choice"],
+  [/complianz|klaro|osano|iubenda|axeptio|tarteaucitron/i, "Consent Management Platform"],
 ];
 
 const HOSTING_HEADER_PATTERNS: [RegExp, string][] = [
@@ -421,107 +422,209 @@ function matchAll(text: string, patterns: [RegExp, string][]): string[] {
   return Array.from(found);
 }
 
-export function extractDeepSignals(html: string, serverHeaderValue?: string | null, xRobotsTagValue?: string | null): DeepSignals {
-  const has = (re: RegExp) => re.test(html);
-  const bodyMatch = html.match(/<body[\s\S]*?>([\s\S]*)<\/body>/i);
-  const bodyHtml = bodyMatch ? bodyMatch[1] : html;
+/** Extracts combined class attributes across visible DOM elements (for Tailwind / utility-class inspection). */
+function collectAllClassStrings(doc: ParsedHtmlDocument): string[] {
+  const out: string[] = [];
+  doc.$("[class]").each((_, el) => {
+    const cls = doc.$(el).attr("class");
+    if (cls) out.push(cls);
+  });
+  return out;
+}
+
+export function extractDeepSignals(
+  html: string,
+  serverHeaderValue?: string | null,
+  xRobotsTagValue?: string | null,
+  baseUrl = "https://example.com/"
+): DeepSignals {
+  const doc = parseHtmlDocument(html, baseUrl);
+  const { $, bodyCleanHtml, visibleBodyText, visibleBodyLower, effectiveBaseUrl } = doc;
+  const hasRaw = (re: RegExp) => re.test(doc.normalizedHtml);
 
   /* ── Accessibility ───────────────────────────────────────── */
-  const htmlLangMatch = html.match(/<html[^>]+lang\s*=\s*["']([^"']*)["']/i);
-  const inputTags = [...bodyHtml.matchAll(/<input\b[^>]*>/gi)].filter(
-    (m) => !/type\s*=\s*["'](hidden|submit|button|image)["']/i.test(m[0])
-  );
-  const labelForTargets = new Set(
-    [...bodyHtml.matchAll(/<label\b[^>]*for\s*=\s*["']([^"']+)["']/gi)].map((m) => m[1])
-  );
+  const htmlLangAttr = ($("html").attr("lang") || "").trim();
+  const htmlLangValue = htmlLangAttr ? htmlLangAttr : null;
+
+  // Include input, select, textarea (excluding hidden/submit/button/reset/image).
+  const formControls: Element[] = [];
+  $("body")
+    .find("input, select, textarea")
+    .each((_, el) => {
+      const tag = (el.tagName || "").toLowerCase();
+      if (tag === "input") {
+        const t = ($(el).attr("type") || "text").toLowerCase().trim();
+        if (["hidden", "submit", "button", "reset", "image"].includes(t)) return;
+      }
+      formControls.push(el);
+    });
+
+  const labelForTargets = new Set<string>();
+  $("label[for]").each((_, el) => {
+    const target = ($(el).attr("for") || "").trim();
+    if (target) labelForTargets.add(target);
+  });
+
+  // Build map of element IDs to visible text for aria-labelledby resolution.
+  const idTextMap = new Map<string, string>();
+  $("[id]").each((_, el) => {
+    const id = ($(el).attr("id") || "").trim();
+    if (id) idTextMap.set(id, $(el).text().trim());
+  });
+
+  const hasNonEmptyAriaLabelledBy = (el: Element): boolean => {
+    const raw = ($(el).attr("aria-labelledby") || "").trim();
+    if (!raw) return false;
+    return raw
+      .split(/\s+/)
+      .filter(Boolean)
+      .some((refId) => (idTextMap.get(refId) || "").length > 0);
+  };
+
   let inputsWithoutLabel = 0;
-  for (const input of inputTags) {
-    const id = attr(input[0], "id");
-    const hasAriaLabel = /aria-label(?:ledby)?\s*=/i.test(input[0]);
-    const hasPlaceholderOnly = /placeholder\s*=/i.test(input[0]) && !id && !hasAriaLabel;
-    const labeled = (id && labelForTargets.has(id)) || hasAriaLabel;
-    if (!labeled) inputsWithoutLabel++;
-    void hasPlaceholderOnly;
+  for (const el of formControls) {
+    const id = ($(el).attr("id") || "").trim();
+    const ariaLabel = ($(el).attr("aria-label") || "").trim();
+    const title = ($(el).attr("title") || "").trim();
+    const implicitlyWrapped = $(el).closest("label").length > 0;
+    const explicitLabel = !!id && labelForTargets.has(id);
+    const labelledBy = hasNonEmptyAriaLabelledBy(el);
+    if (!implicitlyWrapped && !explicitLabel && !ariaLabel && !labelledBy && !title) {
+      inputsWithoutLabel++;
+    }
   }
 
-  const buttonTags = [
-    ...bodyHtml.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/gi),
-  ];
+  const buttonEls = $("body").find("button").toArray();
   let buttonsWithoutAccessibleName = 0;
-  for (const [, attrs, inner] of buttonTags) {
-    const text = inner.replace(/<[^>]+>/g, "").trim();
-    const hasAriaLabel = /aria-label\s*=/i.test(attrs);
-    if (!text && !hasAriaLabel) buttonsWithoutAccessibleName++;
+  for (const el of buttonEls) {
+    const text = $(el).text().replace(/\s+/g, " ").trim();
+    const ariaLabel = ($(el).attr("aria-label") || "").trim();
+    const labelledBy = hasNonEmptyAriaLabelledBy(el);
+    const title = ($(el).attr("title") || "").trim();
+    const imgAlt = $(el).find("img[alt]").toArray().some((img) => (img.attribs.alt || "").trim().length > 0);
+    const svgTitle = $(el).find("svg > title").toArray().some((t) => $(t).text().trim().length > 0);
+    const svgAriaLabel = $(el).find("svg[aria-label]").toArray().some((s) => (s.attribs["aria-label"] || "").trim().length > 0);
+    if (!text && !ariaLabel && !labelledBy && !title && !imgAlt && !svgTitle && !svgAriaLabel) {
+      buttonsWithoutAccessibleName++;
+    }
   }
 
-  const linkTags = [...bodyHtml.matchAll(/<a\b([^>]*href[^>]*)>([\s\S]*?)<\/a>/gi)];
+  const linkEls = $("body").find("a[href]").toArray();
   let linksWithoutAccessibleName = 0;
   let genericLinkTextCount = 0;
   const genericLinkWords = /^(click here|here|read more|learn more|more|this link|link|click|more info|details)\.?$/i;
-  for (const [, attrs, inner] of linkTags) {
-    const text = inner.replace(/<[^>]+>/g, "").trim();
-    const hasAriaLabel = /aria-label\s*=/i.test(attrs);
-    const hasImgAlt = /<img[^>]+alt\s*=\s*["'][^"']+["']/i.test(inner);
-    if (!text && !hasAriaLabel && !hasImgAlt) linksWithoutAccessibleName++;
-    if (text && !hasAriaLabel && genericLinkWords.test(text)) genericLinkTextCount++;
+  for (const el of linkEls) {
+    const text = $(el).text().replace(/\s+/g, " ").trim();
+    const ariaLabel = ($(el).attr("aria-label") || "").trim();
+    const labelledBy = hasNonEmptyAriaLabelledBy(el);
+    const title = ($(el).attr("title") || "").trim();
+    const imgAlt = $(el).find("img[alt]").toArray().some((img) => (img.attribs.alt || "").trim().length > 0);
+    const svgTitle = $(el).find("svg > title").toArray().some((t) => $(t).text().trim().length > 0);
+    const svgAriaLabel = $(el).find("svg[aria-label]").toArray().some((s) => (s.attribs["aria-label"] || "").trim().length > 0);
+    if (!text && !ariaLabel && !labelledBy && !title && !imgAlt && !svgTitle && !svgAriaLabel) {
+      linksWithoutAccessibleName++;
+    }
+    if (text && !ariaLabel && genericLinkWords.test(text)) genericLinkTextCount++;
   }
 
   const genericAltWords = /^(image|photo|picture|img|banner|icon|graphic)\.?$/i;
-  const imgAltValues = [...html.matchAll(/<img\b[^>]*alt\s*=\s*["']([^"']*)["'][^>]*>/gi)].map((m) => m[1].trim());
-  const imagesWithGenericAlt = imgAltValues.filter((v) => v && genericAltWords.test(v)).length;
+  let imagesWithGenericAlt = 0;
+  $("img[alt]").each((_, el) => {
+    const v = ($(el).attr("alt") || "").trim();
+    if (v && genericAltWords.test(v)) imagesWithGenericAlt++;
+  });
 
-  const iframeTags = [...html.matchAll(/<iframe\b[^>]*>/gi)];
-  const iframesWithoutTitle = iframeTags.filter((m) => !/title\s*=\s*["'][^"']+["']/i.test(m[0])).length;
+  let iframesWithoutTitle = 0;
+  $("iframe").each((_, el) => {
+    const t = ($(el).attr("title") || "").trim();
+    const ariaLabel = ($(el).attr("aria-label") || "").trim();
+    if (!t && !ariaLabel) iframesWithoutTitle++;
+  });
+
+  let positiveTabindexCount = 0;
+  $("[tabindex]").each((_, el) => {
+    const n = Number(($(el).attr("tabindex") || "").trim());
+    if (Number.isFinite(n) && n > 0) positiveTabindexCount++;
+  });
+
+  // Skip-link check: look at links in the opening portion of <body>.
+  const openingLinks = $("body").find("a[href]").toArray().slice(0, 15);
+  const hasSkipLink = openingLinks.some((el) => {
+    const href = ($(el).attr("href") || "").trim();
+    return /^#(main|content|skip|primary)/i.test(href);
+  });
+
+  const ariaHiddenOnBodyOrHtml =
+    ($("html").attr("aria-hidden") || "").trim().toLowerCase() === "true" ||
+    ($("body").attr("aria-hidden") || "").trim().toLowerCase() === "true";
+
+  const externalStylesheetCount = doc.getAllLinkRels("stylesheet").length;
+
+  // Focus outline check: inspect inline <style> rules targeting focusable elements
+  // (not arbitrary decorative elements like `<div style="outline: none">`).
+  const styleBlocks = $("style")
+    .toArray()
+    .map((el) => $(el).html() || "")
+    .join("\n");
+  const inlineStyleAttrs = $("[style]")
+    .toArray()
+    .map((el) => ({ tag: (el.tagName || "").toLowerCase(), style: $(el).attr("style") || "" }))
+    .filter((x) => ["a", "button", "input", "select", "textarea"].includes(x.tag))
+    .map((x) => x.style)
+    .join("\n");
+
+  const focusableRuleSuppresses =
+    /(?:(?:^|[},])\s*(?:a|button|input|select|textarea|\[tabindex[^\]]*\]|\*)\s*(?::focus(?:-visible)?)?\s*\{[^}]*outline\s*:\s*(?:none|0)\b)|(?:^|[},])\s*[^}]*:focus(?:-visible)?\s*\{[^}]*outline\s*:\s*(?:none|0)\b/im.test(
+      styleBlocks
+    ) || /outline\s*:\s*(?:none|0)\b/i.test(inlineStyleAttrs);
+
+  const hasFocusReplacement = /:focus(?:-visible|-within)?\s*\{[^}]*(?:box-shadow|border|outline\s*:\s*(?!none|0\b)|background|ring|text-decoration)/i.test(
+    styleBlocks
+  );
+  const suppressesFocusOutlineWithoutReplacement = focusableRuleSuppresses && !hasFocusReplacement;
 
   const accessibility: AccessibilitySignals = {
-    htmlLangValue: htmlLangMatch ? htmlLangMatch[1] : null,
-    totalFormInputs: inputTags.length,
+    htmlLangValue,
+    totalFormInputs: formControls.length,
     inputsWithoutLabel,
-    totalButtons: buttonTags.length,
+    totalButtons: buttonEls.length,
     buttonsWithoutAccessibleName,
-    totalLinks: linkTags.length,
+    totalLinks: linkEls.length,
     linksWithoutAccessibleName,
     genericLinkTextCount,
-    hasSkipLink: /href\s*=\s*["']#(main|content|skip)/i.test(bodyHtml.slice(0, 2000)),
-    positiveTabindexCount: [...html.matchAll(/tabindex\s*=\s*["'](\d+)["']/gi)].filter(
-      (m) => Number(m[1]) > 0
-    ).length,
-    ariaHiddenOnBodyOrHtml: /<(html|body)[^>]+aria-hidden\s*=\s*["']true["']/i.test(html),
+    hasSkipLink,
+    positiveTabindexCount,
+    ariaHiddenOnBodyOrHtml,
     imagesWithGenericAlt,
     iframesWithoutTitle,
-    suppressesFocusOutlineWithoutReplacement: (() => {
-      const styleBlocks = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]).join("\n");
-      const inlineStyleAttrs = [...html.matchAll(/style\s*=\s*"([^"]*)"/gi)].map((m) => m[1]).join("\n");
-      const css = styleBlocks + "\n" + inlineStyleAttrs;
-      const suppresses = /outline\s*:\s*(none|0)\b/i.test(css);
-      if (!suppresses) return false;
-      const hasReplacement = /:focus(-visible)?\s*\{[^}]*(box-shadow|border|outline)\s*:/i.test(styleBlocks);
-      return !hasReplacement;
-    })(),
+    suppressesFocusOutlineWithoutReplacement,
+    hasExternalStylesheets: externalStylesheetCount > 0,
   };
 
   /* ── Technical stack ─────────────────────────────────────── */
-  const generatorMatch = html.match(/<meta[^>]+name=["']generator["'][^>]*content=["']([^"']*)["']/i);
-  const generator = generatorMatch ? generatorMatch[1] : null;
+  const generator = doc.getMetaByName("generator");
   const generatorVersionMatch = generator ? generator.match(/(\d+(?:\.\d+){1,3})/) : null;
 
-  const detectedCMS = matchAll(html, CMS_PATTERNS)[0] || null;
+  // Scan script srcs, link hrefs, meta generator, and HTML for tech-stack signatures
+  // (excluding HTML comments so commented-out boilerplate doesn't false-trigger).
+  const htmlNoComments = stripHtmlComments(doc.normalizedHtml);
+  const detectedCMS = matchAll(htmlNoComments, CMS_PATTERNS)[0] || null;
   let detectedCMSVersion: string | null = null;
   if (detectedCMS === "WordPress") {
     detectedCMSVersion =
       generatorVersionMatch?.[1] ||
-      html.match(/wp-content\/themes\/[^"'?]+\?ver=([\d.]+)/i)?.[1] ||
+      htmlNoComments.match(/wp-content\/themes\/[^"'?]+\?ver=([\d.]+)/i)?.[1] ||
       null;
   } else if (generator && detectedCMS && generator.toLowerCase().includes(detectedCMS.toLowerCase())) {
     detectedCMSVersion = generatorVersionMatch?.[1] || null;
   }
 
-  const detectedFrameworks = matchAll(html, FRAMEWORK_PATTERNS);
-  const detectedCssFrameworks = matchAll(html, CSS_FRAMEWORK_PATTERNS);
-  const detectedEcommercePlatforms = matchAll(html, ECOMMERCE_PATTERNS);
-  const detectedPageBuilders = matchAll(html, PAGE_BUILDER_PATTERNS);
-  const detectedAbTestingTools = matchAll(html, AB_TESTING_PATTERNS);
-  const detectedCookieConsentTools = matchAll(html, COOKIE_CONSENT_PATTERNS);
+  const detectedFrameworks = matchAll(htmlNoComments, FRAMEWORK_PATTERNS);
+  const detectedCssFrameworks = matchAll(htmlNoComments, CSS_FRAMEWORK_PATTERNS);
+  const detectedEcommercePlatforms = matchAll(htmlNoComments, ECOMMERCE_PATTERNS);
+  const detectedPageBuilders = matchAll(htmlNoComments, PAGE_BUILDER_PATTERNS);
+  const detectedAbTestingTools = matchAll(htmlNoComments, AB_TESTING_PATTERNS);
+  const detectedCookieConsentTools = matchAll(htmlNoComments, COOKIE_CONSENT_PATTERNS);
 
   let hostingProvider: string | null = null;
   if (serverHeaderValue) {
@@ -533,20 +636,20 @@ export function extractDeepSignals(html: string, serverHeaderValue?: string | nu
     }
   }
   if (!hostingProvider) {
-    if (/\.vercel\.app|_vercel\//i.test(html)) hostingProvider = "Vercel";
-    else if (/netlify\.app|__netlify/i.test(html)) hostingProvider = "Netlify";
-    else if (/\.pages\.dev\b/i.test(html)) hostingProvider = "Cloudflare Pages";
+    if (/\.vercel\.app|_vercel\//i.test(htmlNoComments)) hostingProvider = "Vercel";
+    else if (/netlify\.app|__netlify/i.test(htmlNoComments)) hostingProvider = "Netlify";
+    else if (/\.pages\.dev\b/i.test(htmlNoComments)) hostingProvider = "Cloudflare Pages";
   }
 
-  // Confidence: independent corroborating signals for the primary
-  // CMS/framework identification, not just "a regex fired somewhere".
   let corroboratingSignals = 0;
   if (detectedCMS) corroboratingSignals++;
   if (generator) corroboratingSignals++;
   if (detectedCMSVersion) corroboratingSignals++;
-  if (detectedFrameworks.length && detectedCMS) corroboratingSignals++; // e.g. headless CMS + framework
+  if (detectedFrameworks.length && detectedCMS) corroboratingSignals++;
   const confidence: TechStackSignals["confidence"] =
     corroboratingSignals >= 2 ? "high" : corroboratingSignals === 1 ? "medium" : "low";
+
+  const detectedAnalytics = matchAll(htmlNoComments, ANALYTICS_PATTERNS);
 
   const techStack: TechStackSignals = {
     generator,
@@ -557,57 +660,83 @@ export function extractDeepSignals(html: string, serverHeaderValue?: string | nu
     detectedCssFrameworks,
     detectedEcommercePlatforms,
     detectedPageBuilders,
-    detectedAnalytics: matchAll(html, ANALYTICS_PATTERNS),
-    detectedTagManagers: matchAll(html, TAG_MANAGER_PATTERNS),
+    detectedAnalytics,
+    detectedTagManagers: matchAll(htmlNoComments, TAG_MANAGER_PATTERNS),
     detectedAbTestingTools,
     detectedCookieConsentTools,
-    jqueryDetected: /jquery(?:[.-]\d[\w.]*)?\.js/i.test(html) || /jQuery\s*\(/i.test(html),
-    detectedCDNs: matchAll(html, CDN_PATTERNS),
+    jqueryDetected: /jquery(?:[.-]\d[\w.]*)?\.js/i.test(htmlNoComments) || /jQuery\s*\(/i.test(htmlNoComments),
+    detectedCDNs: matchAll(htmlNoComments, CDN_PATTERNS),
     hostingProvider,
     confidence,
   };
 
-  /* ── HTML structure ──────────────────────────────────────── */
-  const idValues = [...html.matchAll(/\bid\s*=\s*["']([^"']+)["']/gi)].map((m) => m[1]);
+  /* ── HTML structure (DOM-based, excludes <script>/<style>/<svg> false hits) ── */
   const idCounts = new Map<string, number>();
-  for (const id of idValues) idCounts.set(id, (idCounts.get(id) || 0) + 1);
+  $("[id]").each((_, el) => {
+    const id = ($(el).attr("id") || "").trim();
+    if (id) idCounts.set(id, (idCounts.get(id) || 0) + 1);
+  });
   const duplicateIdCount = Array.from(idCounts.values()).filter((c) => c > 1).length;
 
-  const divCount = (bodyHtml.match(/<div\b/gi) || []).length;
-  const totalElementCount = (bodyHtml.match(/<[a-z][a-z0-9]*\b/gi) || []).length || 1;
-  const semanticTags = ["header", "nav", "main", "footer", "article", "section", "aside", "figure"];
-  const semanticTagCount = semanticTags.reduce(
-    (sum, tag) => sum + (bodyHtml.match(new RegExp(`<${tag}\\b`, "gi")) || []).length,
-    0
-  );
-  const deprecatedTags = ["center", "font", "marquee", "blink", "big", "strike", "acronym"];
-  const deprecatedTagsUsed = deprecatedTags.filter((tag) => new RegExp(`<${tag}\\b`, "i").test(bodyHtml));
-  const duplicateTitleTagCount = Math.max(0, (html.match(/<title\b[^>]*>/gi) || []).length - 1);
-  const duplicateCanonicalTagCount = Math.max(
-    0,
-    [...html.matchAll(/<link\b[^>]*rel\s*=\s*["']canonical["'][^>]*>/gi)].length - 1
-  );
+  // Count elements in body without scripts, styles, and HTML comments.
+  const bodyScope = ($("body").length ? $("body") : $.root()) as cheerio.Cheerio<Element>;
+  let divCount = 0;
+  let totalElementCount = 0;
+  let semanticTagCount = 0;
+  const semanticTags = new Set(["header", "nav", "main", "footer", "article", "section", "aside", "figure"]);
+  const deprecatedTagsFound = new Set<string>();
+  const deprecatedTags = new Set(["center", "font", "marquee", "blink", "big", "strike", "acronym"]);
+
+  bodyScope.find("*").each((_, el) => {
+    const tag = (el.tagName || "").toLowerCase();
+    if (!tag || tag === "script" || tag === "style" || tag === "noscript") return;
+    // Skip elements inside <svg> so SVG elements aren't counted in HTML div/tag ratios.
+    if ($(el).closest("svg").length > 0) return;
+    totalElementCount++;
+    if (tag === "div") divCount++;
+    if (semanticTags.has(tag)) semanticTagCount++;
+    if (deprecatedTags.has(tag)) deprecatedTagsFound.add(tag);
+  });
+  totalElementCount = Math.max(1, totalElementCount);
+
+  // Count duplicate <title> ONLY inside <head> (never <svg><title>!) and exclude <noscript>.
+  const headTitles = $("head").find("title").toArray().filter((t) => $(t).closest("svg, noscript").length === 0);
+  const duplicateTitleTagCount = Math.max(0, headTitles.length - 1);
+
+  // Count duplicate <link rel="canonical"> (cheerio handles reversed & unquoted attrs!).
+  let canonicalLinkCount = 0;
+  $("link[rel]").each((_, el) => {
+    const rel = ($(el).attr("rel") || "").trim().toLowerCase().split(/\s+/);
+    if (rel.includes("canonical")) canonicalLinkCount++;
+  });
+  const duplicateCanonicalTagCount = Math.max(0, canonicalLinkCount - 1);
 
   const htmlStructure: HtmlStructureSignals = {
-    hasHeaderTag: /<header\b/i.test(bodyHtml),
-    hasNavTag: /<nav\b/i.test(bodyHtml),
-    hasMainTag: /<main\b/i.test(bodyHtml),
-    hasFooterTag: /<footer\b/i.test(bodyHtml),
-    hasArticleOrSection: /<article\b|<section\b/i.test(bodyHtml),
+    hasHeaderTag: bodyScope.find("header").toArray().some((el) => $(el).closest("svg").length === 0),
+    hasNavTag: bodyScope.find("nav").toArray().some((el) => $(el).closest("svg").length === 0),
+    hasMainTag: bodyScope.find("main").toArray().some((el) => $(el).closest("svg").length === 0),
+    hasFooterTag: bodyScope.find("footer").toArray().some((el) => $(el).closest("svg").length === 0),
+    hasArticleOrSection: bodyScope
+      .find("article, section")
+      .toArray()
+      .some((el) => $(el).closest("svg").length === 0),
     semanticTagCount,
     divCount,
     totalElementCount,
     divRatio: Math.round((divCount / totalElementCount) * 100) / 100,
-    totalIdCount: idValues.length,
+    totalIdCount: idCounts.size,
     duplicateIdCount,
-    deprecatedTagsUsed,
-    commentCount: (html.match(/<!--[\s\S]*?-->/g) || []).length,
+    deprecatedTagsUsed: Array.from(deprecatedTagsFound),
+    commentCount: doc.realComments.length,
     duplicateTitleTagCount,
     duplicateCanonicalTagCount,
   };
 
   /* ── Third-party scripts ─────────────────────────────────── */
-  const scriptSrcs = [...html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi)].map((m) => m[1]);
+  const scriptSrcs = $("script[src]")
+    .toArray()
+    .map((el) => ($(el).attr("src") || "").trim())
+    .filter(Boolean);
   const externalScriptDomains = Array.from(
     new Set(
       scriptSrcs
@@ -625,11 +754,11 @@ export function extractDeepSignals(html: string, serverHeaderValue?: string | nu
 
   const thirdPartyScripts: ThirdPartyScriptSignals = {
     externalScriptDomains,
-    analyticsScripts: matchAll(html, ANALYTICS_PATTERNS),
-    adScripts: matchAll(html, AD_NETWORK_PATTERNS),
-    chatWidgetScripts: matchAll(html, CHAT_WIDGET_PATTERNS),
-    fontScripts: matchAll(html, FONT_PATTERNS),
-    tagManagerScripts: matchAll(html, TAG_MANAGER_PATTERNS),
+    analyticsScripts: detectedAnalytics,
+    adScripts: matchAll(htmlNoComments, AD_NETWORK_PATTERNS),
+    chatWidgetScripts: matchAll(htmlNoComments, CHAT_WIDGET_PATTERNS),
+    fontScripts: matchAll(htmlNoComments, FONT_PATTERNS),
+    tagManagerScripts: matchAll(htmlNoComments, TAG_MANAGER_PATTERNS),
     otherThirdPartyScripts: externalScriptDomains.filter(
       (d) =>
         !ANALYTICS_PATTERNS.some(([re]) => re.test(d)) &&
@@ -642,131 +771,202 @@ export function extractDeepSignals(html: string, serverHeaderValue?: string | nu
     totalExternalScripts: externalScriptDomains.length,
   };
 
-  /* ── Social metadata ─────────────────────────────────────── */
-  const metaProp = (prop: string) => {
-    const m = html.match(new RegExp(`<meta[^>]+property=["']${prop}["'][^>]*content=["']([^"']*)["']`, "i"));
-    return m ? m[1] : null;
-  };
-  const metaName = (name: string) => {
-    const m = html.match(new RegExp(`<meta[^>]+name=["']${name}["'][^>]*content=["']([^"']*)["']`, "i"));
-    return m ? m[1] : null;
-  };
-
+  /* ── Social metadata (cheerio — immune to reversed/unquoted attrs) ── */
   const socialMeta: SocialMetaSignals = {
-    ogType: metaProp("og:type"),
-    ogUrl: metaProp("og:url"),
-    ogSiteName: metaProp("og:site_name"),
-    ogImageUrl: metaProp("og:image"),
-    twitterCard: metaName("twitter:card"),
-    twitterSite: metaName("twitter:site"),
-    twitterCreator: metaName("twitter:creator"),
-    twitterImageUrl: metaName("twitter:image"),
-    facebookAppId: has(/<meta[^>]+property=["']fb:app_id["']/i),
+    ogType: doc.getMetaByProperty("og:type"),
+    ogUrl: doc.getMetaByProperty("og:url"),
+    ogSiteName: doc.getMetaByProperty("og:site_name"),
+    ogImageUrl: doc.getMetaByProperty("og:image"),
+    twitterCard: doc.getMetaByName("twitter:card"),
+    twitterSite: doc.getMetaByName("twitter:site"),
+    twitterCreator: doc.getMetaByName("twitter:creator"),
+    twitterImageUrl: doc.getMetaByName("twitter:image") || doc.getMetaByProperty("twitter:image"),
+    facebookAppId: !!doc.getMetaByProperty("fb:app_id"),
   };
 
-  /* ── Monetization ─────────────────────────────────────────── */
-  const anchorHrefs = [...bodyHtml.matchAll(/<a\b[^>]*href\s*=\s*["']([^"']+)["']/gi)].map((m) => m[1]);
-  const affiliateLinkCount = anchorHrefs.filter((h) =>
-    /[?&](tag|ref|affiliate|aff_id|utm_source=affiliate)=/i.test(h) || /amzn\.to|shareasale|cj\.com|impact\.com|partnerize/i.test(h)
+  /* ── Monetization (visible DOM text & real <a href> — never <script>) ── */
+  const anchorHrefs = $("body")
+    .find("a[href]")
+    .toArray()
+    .map((el) => ($(el).attr("href") || "").trim())
+    .filter(Boolean);
+  const affiliateLinkCount = anchorHrefs.filter(
+    (h) =>
+      /[?&](tag|ref|affiliate|aff_id|utm_source=affiliate)=/i.test(h) ||
+      /amzn\.to|shareasale|cj\.com|impact\.com|partnerize/i.test(h)
   ).length;
 
+  // Pricing signals: check visible nav/link/pricing context or real billing patterns,
+  // NOT a passing word "price" in a blog paragraph or inside <script>.
+  const hasPricingLink = anchorHrefs.some((h) => /(^|\/)(pricing|plans|buy|subscribe)(\/|$|\?|#)/i.test(h));
+  const hasPricingSchema = hasRaw(/"@type"\s*:\s*"Offer"/i);
+  const hasBillingPriceCopy =
+    /(?:[$€£]\s*\d+|\b\d+\s*(?:USD|EUR|GBP)\b)/i.test(visibleBodyText) &&
+    /(?:\/(?:mo|month|yr|year|user|seat)\b|per\s+(?:month|seat|year)|\bpricing\b|\bplans?\b)/i.test(visibleBodyText);
+  const hasPricingHeading = $("h1, h2, h3, nav a, button")
+    .toArray()
+    .some((el) => /\b(pricing|pricing plans|our plans|choose a plan)\b/i.test($(el).text()));
+
+  const hasCartElement =
+    $("[class*='cart' i], [id*='cart' i], a[href*='/cart'], a[href*='/checkout'], button[name*='cart' i]").length > 0;
+  const hasCartCopy = /\b(add to cart|shopping cart|proceed to checkout|view cart)\b/i.test(visibleBodyText);
+
   const monetization: MonetizationSignals = {
-    adSenseDetected: /pagead2\.googlesyndication\.com|adsbygoogle/i.test(html),
-    otherAdNetworksDetected: matchAll(html, AD_NETWORK_PATTERNS).filter((n) => n !== "Google AdSense"),
+    adSenseDetected: /pagead2\.googlesyndication\.com|adsbygoogle/i.test(htmlNoComments),
+    otherAdNetworksDetected: matchAll(htmlNoComments, AD_NETWORK_PATTERNS).filter((n) => n !== "Google AdSense"),
     affiliateLinkCount,
-    donationPlatformsDetected: matchAll(html, DONATION_PATTERNS),
-    paymentProcessorsDetected: matchAll(html, PAYMENT_PATTERNS),
-    hasPricingSignals: /\$\d|USD|pricing|price/i.test(bodyHtml.slice(0, 20000)),
-    hasCartOrCheckoutSignals: /add.to.cart|checkout|shopping.cart/i.test(bodyHtml),
+    donationPlatformsDetected: matchAll(htmlNoComments, DONATION_PATTERNS),
+    paymentProcessorsDetected: matchAll(htmlNoComments, PAYMENT_PATTERNS),
+    hasPricingSignals: hasPricingLink || hasPricingSchema || hasBillingPriceCopy || hasPricingHeading,
+    hasCartOrCheckoutSignals: hasCartElement || hasCartCopy,
   };
 
-  /* ── Structured data (JSON-LD) ───────────────────────────── */
-  const ldBlocks = [...html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)];
+  /* ── Structured data (JSON-LD, incl. subtypes & nested objects) ── */
+  const ldBlocks: string[] = [];
+  $("script[type]").each((_, el) => {
+    const typeVal = ($(el).attr("type") || "").trim().toLowerCase();
+    if (typeVal.startsWith("application/ld+json")) {
+      ldBlocks.push($(el).html() || "");
+    }
+  });
+
   const types: string[] = [];
   let parseErrorCount = 0;
   const missingRequiredFieldsByType: Record<string, string[]> = {};
 
-  const REQUIRED_FIELDS: Record<string, string[]> = {
-    Organization: ["name", "url"],
-    Product: ["name", "image"],
-    Article: ["headline", "author"],
-    BreadcrumbList: ["itemListElement"],
-    FAQPage: ["mainEntity"],
-    LocalBusiness: ["name", "address"],
-    WebSite: ["name", "url"],
-    Review: ["author", "reviewRating"],
+  const ARTICLE_SUBTYPES = new Set(["Article", "NewsArticle", "BlogPosting", "TechArticle", "Report", "ScholarlyArticle", "LiveBlogPosting"]);
+  const LOCAL_BUSINESS_SUBTYPES = new Set([
+    "LocalBusiness", "Restaurant", "Store", "ProfessionalService", "MedicalBusiness",
+    "LegalService", "FinancialService", "Hotel", "LodgingBusiness", "FoodEstablishment",
+    "AutoRepair", "HomeAndConstructionBusiness", "HealthAndBeautyBusiness",
+    "SportsActivityLocation", "TravelAgency", "Dentist", "Physician", "Plumber",
+  ]);
+
+  const requiredFieldsForType = (t: string): string[] | null => {
+    if (t === "Organization" || t === "Corporation" || t === "NGO") return ["name", "url"];
+    if (t === "Product") return ["name", "image"];
+    if (ARTICLE_SUBTYPES.has(t)) return ["headline", "author"];
+    if (t === "BreadcrumbList") return ["itemListElement"];
+    if (t === "FAQPage") return ["mainEntity"];
+    if (LOCAL_BUSINESS_SUBTYPES.has(t)) return ["name", "address"];
+    if (t === "WebSite") return ["name", "url"];
+    if (t === "Review") return ["author", "reviewRating"];
+    return null;
   };
 
-  function walkNode(node: unknown) {
-    if (!node || typeof node !== "object") return;
+  const isNonEmptySchemaValue = (v: unknown): boolean => {
+    if (v === null || v === undefined) return false;
+    if (typeof v === "string") return v.trim().length > 0;
+    if (Array.isArray(v)) return v.length > 0;
+    if (typeof v === "object") return Object.keys(v as Record<string, unknown>).length > 0;
+    return true;
+  };
+
+  let hasNestedAuthorOrFounder = false;
+  const walkNode = (node: unknown, depth = 0) => {
+    if (!node || typeof node !== "object" || depth > 12) return;
+    if (Array.isArray(node)) {
+      for (const item of node) walkNode(item, depth + 1);
+      return;
+    }
     const obj = node as Record<string, unknown>;
     const rawType = obj["@type"];
     const typeList = Array.isArray(rawType) ? rawType : rawType ? [rawType] : [];
     for (const t of typeList) {
       if (typeof t !== "string") continue;
       types.push(t);
-      const required = REQUIRED_FIELDS[t];
+      const required = requiredFieldsForType(t);
       if (required) {
-        const missing = required.filter((f) => !(f in obj));
-        if (missing.length > 0) missingRequiredFieldsByType[t] = missing;
+        const missing = required.filter((f) => !isNonEmptySchemaValue(obj[f]));
+        if (missing.length > 0) {
+          missingRequiredFieldsByType[t] = Array.from(new Set([...(missingRequiredFieldsByType[t] || []), ...missing]));
+        }
       }
     }
-    if (Array.isArray(obj["@graph"])) {
-      for (const child of obj["@graph"] as unknown[]) walkNode(child);
+    if (isNonEmptySchemaValue(obj.author) || isNonEmptySchemaValue(obj.founder) || isNonEmptySchemaValue(obj.publisher)) {
+      hasNestedAuthorOrFounder = true;
     }
-  }
+    // Recurse into ALL nested objects and arrays (@graph, mainEntity, publisher, author, itemListElement, etc.)
+    for (const [k, v] of Object.entries(obj)) {
+      if (k === "@context") continue;
+      if (v && typeof v === "object") walkNode(v, depth + 1);
+    }
+  };
 
-  for (const [, raw] of ldBlocks) {
+  for (const raw of ldBlocks) {
     try {
-      const parsed = JSON.parse(raw.trim());
-      if (Array.isArray(parsed)) parsed.forEach(walkNode);
-      else walkNode(parsed);
+      const cleaned = raw.trim();
+      if (!cleaned) continue;
+      const parsed = JSON.parse(cleaned);
+      walkNode(parsed);
     } catch {
       parseErrorCount++;
     }
   }
 
-  const rawLdText = ldBlocks.map(([, raw]) => raw).join("\n");
+  const rawLdText = ldBlocks.join("\n");
+  const uniqueTypes = Array.from(new Set(types));
+  const hasOrganization = uniqueTypes.some((t) => t === "Organization" || t === "Corporation" || t === "NGO");
+  const hasArticle = uniqueTypes.some((t) => ARTICLE_SUBTYPES.has(t));
+  const hasLocalBusiness = uniqueTypes.some((t) => LOCAL_BUSINESS_SUBTYPES.has(t));
+  const hasPerson = uniqueTypes.includes("Person");
+
   const structuredData: StructuredDataSignals = {
     blockCount: ldBlocks.length,
     parseErrorCount,
-    types: Array.from(new Set(types)),
-    hasOrganization: types.includes("Organization"),
-    hasBreadcrumb: types.includes("BreadcrumbList"),
-    hasProduct: types.includes("Product"),
-    hasArticle: types.includes("Article") || types.includes("NewsArticle") || types.includes("BlogPosting"),
-    hasFaqPage: types.includes("FAQPage"),
-    hasHowTo: types.includes("HowTo"),
-    // Speakable is a nested `speakable` property on WebPage/Article, not
-    // its own top-level @type, so it isn't caught by the `types` walk
-    // above — a raw substring check on the block's own JSON is simpler
-    // and correct here, same way a parse-error page can't be walked at
-    // all but can still be substring-matched.
+    types: uniqueTypes,
+    hasOrganization,
+    // Person schema or Article/BlogPosting/LocalBusiness with author/founder/publisher
+    // is a valid named author/entity signal for personal blogs and editorial sites.
+    hasAuthorEntitySchema: hasOrganization || hasPerson || hasLocalBusiness || (hasArticle && hasNestedAuthorOrFounder),
+    hasBreadcrumb: uniqueTypes.includes("BreadcrumbList"),
+    hasProduct: uniqueTypes.includes("Product"),
+    hasArticle,
+    hasFaqPage: uniqueTypes.includes("FAQPage"),
+    hasHowTo: uniqueTypes.includes("HowTo"),
     hasSpeakable: /"speakable"\s*:/.test(rawLdText),
-    hasLocalBusiness: types.includes("LocalBusiness"),
-    hasWebSite: types.includes("WebSite"),
-    hasReview: types.includes("Review") || types.includes("AggregateRating"),
+    hasLocalBusiness,
+    hasWebSite: uniqueTypes.includes("WebSite"),
+    hasReview: uniqueTypes.includes("Review") || uniqueTypes.includes("AggregateRating"),
     missingRequiredFieldsByType,
   };
 
   /* ── Answer readiness (AEO) ───────────────────────────────── */
-  const stripTags = (s: string) => s.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
-  const h2h3Texts = [...bodyHtml.matchAll(/<(h2|h3)\b[^>]*>([\s\S]*?)<\/\1>/gi)].map((m) => stripTags(m[2]));
-  const questionHeadings = h2h3Texts.filter((t) => t.endsWith("?") && t.length > 5);
+  const questionMarkRe = /[?？؟]\s*$/;
+  const h2h3Texts = $("body")
+    .find("h2, h3")
+    .toArray()
+    .filter((el) => $(el).closest("header, nav, footer").length === 0 && $(el).closest("svg").length === 0)
+    .map((el) => $(el).text().replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  const questionHeadings = h2h3Texts.filter((t) => questionMarkRe.test(t) && t.length > 5);
 
-  // "Direct-answer lead": the page's very first h1/h2 immediately
-  // followed by a concise (~40–320 char) paragraph, before anything
-  // else — the classic definition-first pattern that lets an AI answer
-  // engine or featured-snippet extractor lift the opening as a direct
-  // answer without having to synthesize one from scattered content.
+  // "Direct-answer lead": find the first content heading inside <main>/<article>
+  // (or <body> excluding <header>/<nav>/<footer>) so a logo <h1> in <header> does
+  // not falsely hide an article's direct-answer lead! Accepts <p>, lead <div>,
+  // or opening text container right after the heading.
   let hasDirectAnswerLead = false;
-  const firstHeadingMatch = bodyHtml.match(/<h[12]\b[^>]*>[\s\S]*?<\/h[12]>/i);
-  if (firstHeadingMatch) {
-    const afterHeading = bodyHtml.slice(bodyHtml.indexOf(firstHeadingMatch[0]) + firstHeadingMatch[0].length);
-    const nextParagraph = afterHeading.match(/^\s*(?:<(?!h[1-6]\b)[^>]+>\s*)*?<p\b[^>]*>([\s\S]*?)<\/p>/i);
-    if (nextParagraph) {
-      const leadLength = stripTags(nextParagraph[1]).length;
-      hasDirectAnswerLead = leadLength >= 40 && leadLength <= 320;
+  const mainRoot = $("main").first().length ? $("main").first() : $("article").first().length ? $("article").first() : $("body");
+  const contentHeadings = mainRoot
+    .find("h1, h2")
+    .toArray()
+    .filter((el) => $(el).closest("header, nav, footer, svg").length === 0);
+  if (contentHeadings.length > 0) {
+    const firstH = contentHeadings[0];
+    let sibling = $(firstH).next();
+    // If heading is wrapped in a hero/title div, also check the parent's next sibling.
+    if (sibling.length === 0 && $(firstH).parent().length && !$(firstH).parent().is("main, article, body")) {
+      sibling = $(firstH).parent().next();
+    }
+    for (let i = 0; i < 3 && sibling.length > 0; i++) {
+      const tag = (sibling.get(0)?.tagName || "").toLowerCase();
+      if (/^h[1-6]$/.test(tag)) break;
+      const text = sibling.clone().find("script, style").remove().end().text().replace(/\s+/g, " ").trim();
+      if (text.length >= 40 && text.length <= 320) {
+        hasDirectAnswerLead = true;
+        break;
+      }
+      sibling = sibling.next();
     }
   }
 
@@ -777,18 +977,25 @@ export function extractDeepSignals(html: string, serverHeaderValue?: string | nu
   };
 
   /* ── Images ───────────────────────────────────────────────── */
-  const imgTags = [...html.matchAll(/<img\b[^>]*>/gi)].map((m) => m[0]);
-  const missingDimensions = imgTags.filter(
-    (t) => !/\bwidth\s*=/i.test(t) || !/\bheight\s*=/i.test(t)
-  ).length;
-  const modernFormatCount = imgTags.filter((t) => /\.(webp|avif)(\?|["'])/i.test(t)).length;
-  const legacyFormatCount = imgTags.filter((t) => /\.(jpe?g|png|gif|bmp)(\?|["'])/i.test(t)).length;
-  const lazyLoadedCount = imgTags.filter((t) => /loading\s*=\s*["']lazy["']/i.test(t)).length;
-  const srcsetUsageCount = imgTags.filter((t) => /\bsrcset\s*=/i.test(t)).length;
-  const dataUriCount = imgTags.filter((t) => /src\s*=\s*["']data:image/i.test(t)).length;
+  const imgEls = $("img").toArray();
+  const missingDimensions = imgEls.filter((el) => {
+    const w = ($(el).attr("width") || "").trim();
+    const h = ($(el).attr("height") || "").trim();
+    const hasAspectInStyle = /aspect-ratio\s*:/i.test($(el).attr("style") || "") || /aspect-\[/i.test($(el).attr("class") || "");
+    return (!w || !h) && !hasAspectInStyle;
+  }).length;
+  const modernFormatCount = imgEls.filter((el) => {
+    const src = $(el).attr("src") || "";
+    const srcset = $(el).attr("srcset") || "";
+    return /\.(webp|avif)(\?|["'\s,]|$)/i.test(src) || /\.(webp|avif)(\?|["'\s,]|$)/i.test(srcset) || /fm=(webp|avif)|format=(webp|avif)/i.test(src);
+  }).length;
+  const legacyFormatCount = imgEls.filter((el) => /\.(jpe?g|png|gif|bmp)(\?|["']|$)/i.test($(el).attr("src") || "")).length;
+  const lazyLoadedCount = imgEls.filter((el) => ($(el).attr("loading") || "").trim().toLowerCase() === "lazy").length;
+  const srcsetUsageCount = imgEls.filter((el) => !!($(el).attr("srcset") || "").trim()).length;
+  const dataUriCount = imgEls.filter((el) => /^\s*data:image/i.test($(el).attr("src") || "")).length;
 
   const images: ImageOptimizationSignals = {
-    total: imgTags.length,
+    total: imgEls.length,
     missingDimensions,
     modernFormatCount,
     legacyFormatCount,
@@ -798,83 +1005,215 @@ export function extractDeepSignals(html: string, serverHeaderValue?: string | nu
   };
 
   /* ── Mobile responsiveness ───────────────────────────────── */
-  const viewportMatch = html.match(/<meta[^>]+name=["']viewport["'][^>]*content=["']([^"']*)["']/i);
-  const viewportContent = viewportMatch ? viewportMatch[1] : null;
-  const inlineStyleBlocks = [...html.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map((m) => m[1]).join("\n");
+  const viewportContent = doc.getMetaByName("viewport");
+  const inlineStyleBlocks = styleBlocks;
   const mediaQueryCount = (inlineStyleBlocks.match(/@media[^{]+\{/gi) || []).length;
-  // Utility-class responsive frameworks (Tailwind, Bootstrap, Bulma, etc.)
-  // apply their breakpoints from an external stylesheet we don't fetch —
-  // but the responsive intent is still real and visible right in the
-  // class names on real elements, so it's a legitimate proxy signal when
-  // no inline @media rules are present to inspect directly.
-  const responsiveClassHintCount = (
-    html.match(/class\s*=\s*["'][^"']*\b(?:sm|md|lg|xl|2xl):[a-z-]|class\s*=\s*["'][^"']*\b(?:col-(?:sm|md|lg|xl)-\d|is-mobile|is-tablet|is-desktop)\b/gi) || []
+  const allClasses = collectAllClassStrings(doc);
+  const responsiveClassHintCount = allClasses.filter((cls) =>
+    /\b(?:sm|md|lg|xl|2xl):[a-z-]|\b(?:col-(?:sm|md|lg|xl)-\d|is-mobile|is-tablet|is-desktop)\b/i.test(cls)
   ).length;
-  const touchIconSizes = [...html.matchAll(/<link[^>]+rel=["']apple-touch-icon["'][^>]*sizes=["']([^"']+)["']/gi)].map(
-    (m) => m[1]
-  );
+  const hasContainerQueriesOrFluidCss =
+    /@container\b|clamp\s*\(|minmax\s*\(/i.test(inlineStyleBlocks) ||
+    allClasses.some((cls) => /\b(?:@container|container-type|max-w-(?:xs|sm|md|lg|xl|2xl|full)|w-full|grid-cols-)\b/i.test(cls));
+  const appleTouchLinks = doc.getAllLinkRels("apple-touch-icon");
+  const touchIconSizes = appleTouchLinks.map((l) => l.sizes).filter((s): s is string => !!s);
+  const hasMaskIcon = doc.getAllLinkRels("mask-icon").length > 0;
+
+  // Proper pinch-to-zoom parser: catches user-scalable=no, user-scalable=0,
+  // maximum-scale=1, maximum-scale=1.0, maximum-scale=1.000, etc.
+  const isZoomDisabled = (vp: string | null): boolean => {
+    if (!vp) return false;
+    const parts = vp.split(/[,;]/).map((p) => p.trim().toLowerCase()).filter(Boolean);
+    for (const part of parts) {
+      const [k, rawV] = part.split("=").map((s) => s.trim());
+      if (k === "user-scalable" && (rawV === "no" || rawV === "0" || rawV === "false")) return true;
+      if (k === "maximum-scale" && rawV !== undefined) {
+        const num = Number(rawV);
+        if (Number.isFinite(num) && num <= 1.01) return true;
+      }
+    }
+    return false;
+  };
 
   const mobile: MobileSignals = {
     viewportContent,
     viewportHasWidthDevice: !!viewportContent && /width\s*=\s*device-width/i.test(viewportContent),
-    viewportAllowsUserScaling: !viewportContent || !/user-scalable\s*=\s*no|maximum-scale\s*=\s*1(?:\.0)?\b/i.test(viewportContent),
+    viewportAllowsUserScaling: !isZoomDisabled(viewportContent),
     mediaQueryCount,
     responsiveClassHintCount,
-    appleTouchIconCount: (html.match(/<link[^>]+rel=["']apple-touch-icon["']/gi) || []).length,
-    hasMaskIcon: /<link[^>]+rel=["']mask-icon["']/i.test(html),
+    hasExternalStylesheets: externalStylesheetCount > 0,
+    hasContainerQueriesOrFluidCss,
+    appleTouchIconCount: appleTouchLinks.length,
+    hasMaskIcon,
     touchIconSizes,
   };
 
   /* ── AI-generated / "vibe-coded" pattern signals ─────────────────
-     Heuristic, contextual signals only — never automatic failures.
-     Judged in combination and severity by the calling module. ── */
-  const styleBlocks = inlineStyleBlocks;
+     Scoped carefully to visible text & real style/class signals so
+     hand-crafted sites don't trigger false positives, while Tailwind
+     utility-class AI-built apps ARE detected. */
   const BUZZWORDS = [
     "revolutionize", "supercharge", "next-gen", "next gen", "game-changer",
     "game changer", "unlock your potential", "cutting-edge", "seamlessly",
     "unleash", "elevate your", "empower your", "transform your business",
     "state-of-the-art", "world-class", "best-in-class",
   ];
-  const lowerHtml = html.toLowerCase();
-  const buzzwordsFound = BUZZWORDS.filter((b) => lowerHtml.includes(b));
+  const buzzwordsFound = BUZZWORDS.filter((b) => visibleBodyLower.includes(b));
 
-  const headingAndButtonText = [
-    ...bodyHtml.matchAll(/<(h1|h2|h3|button)\b[^>]*>([\s\S]*?)<\/\1>/gi),
-  ].map((m) => m[2]);
-  const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu;
-  const emojiInHeadingOrButtonCount = headingAndButtonText.reduce(
+  // Actual emoji Unicode blocks — excludes standard typographic symbols
+  // (✓, ★, →, ♥, ✕, •) in \u2600-\u27BF!
+  const emojiRe = /[\u{1F300}-\u{1FAFF}\u{1F600}-\u{1F64F}\u{1F680}-\u{1F6FF}\u{1F900}-\u{1F9FF}]/gu;
+  const headingAndButtonTexts = $("body")
+    .find("h1, h2, h3, button, a[role='button']")
+    .toArray()
+    .map((el) => $(el).text());
+  const emojiInHeadingOrButtonCount = headingAndButtonTexts.reduce(
     (sum, t) => sum + (t.match(emojiRe) || []).length,
     0
   );
 
-  const gradientDeclarationCount = (styleBlocks.match(/linear-gradient|radial-gradient|conic-gradient/gi) || []).length;
-  const purpleBlueGradientHints = (
-    styleBlocks.match(/linear-gradient\([^)]*(?:purple|violet|indigo|#7[0-9a-f]{5}|#8[0-9a-f]{5}|#9[0-9a-f]{5})[^)]*(?:blue|cyan|#[0-3][0-9a-f]{5}|#4[0-9a-f]{5})[^)]*\)/gi) || []
-  ).length;
-  const gradientTextHints = (styleBlocks.match(/background-clip\s*:\s*text|-webkit-background-clip\s*:\s*text/gi) || []).length;
-  const glassmorphismHints = (styleBlocks.match(/backdrop-filter\s*:\s*blur/gi) || []).length;
-  const grainyTextureHints = (lowerHtml.match(/noise\.png|grain\.png|texture-overlay|feturbulence/gi) || []).length;
-  const largeRadiusHints = [...styleBlocks.matchAll(/border-radius\s*:\s*(\d+(?:\.\d+)?)px/gi)].filter(
-    (m) => Number(m[1]) >= 20 && Number(m[1]) <= 32
-  ).length;
-  const scrollFadeInAnimationHints = (lowerHtml.match(/data-aos=|intersectionobserver|animate-on-scroll|scroll-reveal/gi) || []).length;
-  const cursorGlowOrParticleHints = (lowerHtml.match(/mousemove.*glow|cursor-glow|particle(?:s)?\.js|tsparticles/gi) || []).length;
-  const hoverOpacityFadeHints = (styleBlocks.match(/:hover\s*\{[^}]*opacity\s*:\s*0?\.[0-9]+/gi) || []).length;
-  const pillBadgeAboveHeadingHints = [...bodyHtml.matchAll(/<(?:span|div)\b[^>]*class\s*=\s*["'][^"']*(?:rounded-full|pill|badge)[^"']*["'][^>]*>[\s\S]{0,80}?<\/(?:span|div)>\s*(?:<[^>]+>\s*)*<h1\b/gi) || []].length;
-  const genericIconRowHints = [...bodyHtml.matchAll(/(?:<(?:svg|i)\b[^>]*>[\s\S]{0,200}?<\/(?:svg|i)>\s*){3,}/gi) || []].length;
+  // Include inline `style=""` attributes alongside `<style>` blocks and Tailwind classes.
+  const inlineStylesAll = $("[style]")
+    .toArray()
+    .map((el) => $(el).attr("style") || "")
+    .join("\n");
+  const combinedCss = `${inlineStyleBlocks}\n${inlineStylesAll}`;
+  const combinedClasses = allClasses.join(" ");
 
-  const fontFamilies = new Set<string>(
-    [...styleBlocks.matchAll(/font-family\s*:\s*([^;]+);/gi)].map((m) =>
-      m[1].split(",")[0].replace(/["']/g, "").trim().toLowerCase()
-    )
+  const gradientDeclarationCount =
+    (combinedCss.match(/(?:linear-gradient|radial-gradient|conic-gradient)\s*\(/gi) || []).length +
+    (combinedClasses.match(/\bbg-gradient-to-[a-z]{1,2}\b/gi) || []).length;
+
+  // Strict purple/violet/indigo → blue/cyan hue matching (never neutral gray hex like #9ca3af → #1f2937!).
+  const PURPLE_HUE = String.raw`(?:purple|violet|indigo|#6d28d9|#7c3aed|#8b5cf6|#6366f1|#4f46e5|#a855f7|#9333ea|#7e22ce|#5b21b6|#4338ca|rgb\(\s*1[0-6]\d\s*,\s*[0-9]\d?\s*,\s*2[0-5]\d\s*\)|hsl\(\s*2[5-8]\d\s*,)`;
+  const BLUE_HUE = String.raw`(?:blue|cyan|#2563eb|#3b82f6|#0ea5e9|#06b6d4|#1d4ed8|#0284c7|#1e40af|#0369a1|rgb\(\s*[0-5]\d?\s*,\s*[1-8]\d\s*,\s*2[0-5]\d\s*\)|hsl\(\s*(?:19\d|20\d|21\d|22\d)\s*,)`;
+  const cssPurpleBlueRe = new RegExp(`linear-gradient\\([^)]*${PURPLE_HUE}[^)]*${BLUE_HUE}[^)]*\\)`, "gi");
+  const twPurpleBlueRe = /\bfrom-(?:purple|violet|indigo)-\d{2,3}\b[^"']*\bto-(?:blue|cyan|sky)-\d{2,3}\b|\bfrom-(?:purple|violet|indigo)-\d{2,3}\b[^"']*\bvia-(?:blue|cyan|sky)-\d{2,3}\b/gi;
+  const purpleBlueGradientHints =
+    (combinedCss.match(cssPurpleBlueRe) || []).length +
+    allClasses.filter((cls) => twPurpleBlueRe.test(cls)).length;
+
+  const gradientTextHints =
+    (combinedCss.match(/(?:-webkit-)?background-clip\s*:\s*text/gi) || []).length +
+    (/\bbg-clip-text\b[^"']*\btext-transparent\b/.test(combinedClasses) ? 1 : 0);
+
+  const glassmorphismHints =
+    (combinedCss.match(/backdrop-filter\s*:\s*blur/gi) || []).length +
+    (combinedClasses.match(/\bbackdrop-blur(?:-\w+)?\b/gi) || []).length;
+
+  const bodyLowerClean = bodyCleanHtml.toLowerCase();
+  const grainyTextureHints =
+    (bodyLowerClean.match(/noise\.png|grain\.png|texture-overlay|feturbulence/gi) || []).length;
+
+  const largeRadiusHints =
+    [...combinedCss.matchAll(/border-radius\s*:\s*(\d+(?:\.\d+)?)px/gi)].filter(
+      (m) => Number(m[1]) >= 24 && Number(m[1]) <= 32
+    ).length + (combinedClasses.match(/\brounded-(?:3xl|\[2[4-9]px\]|\[3[0-2]px\])\b/gi) || []).length;
+
+  // Require explicit scroll-fade animation patterns — plain `IntersectionObserver`
+  // is standard for lazy-loading and scrollspy, not a vibe-coded tell by itself.
+  const scrollFadeInAnimationHints =
+    (htmlNoComments.match(/\bdata-aos=|\banimate-on-scroll\b|\bscroll-reveal\b|\bdata-scroll-reveal\b|\bfade-in-up\b/gi) || []).length;
+
+  const cursorGlowOrParticleHints =
+    (htmlNoComments.match(/mousemove.*glow|cursor-glow|particle(?:s)?\.js|tsparticles/gi) || []).length;
+
+  const hoverOpacityFadeHints =
+    (inlineStyleBlocks.match(/:hover\s*\{[^}]*opacity\s*:\s*0?\.[0-7]\b/gi) || []).length +
+    (combinedClasses.match(/\bhover:opacity-[1-7]0\b/gi) || []).length;
+
+  // Pill badge directly above <h1> (both CSS classes and Tailwind utility classes).
+  let pillBadgeAboveHeadingHints = 0;
+  const h1Els = $("body").find("h1").toArray();
+  for (const h1 of h1Els) {
+    const prev = $(h1).prev();
+    if (prev.length > 0 && !prev.is("script, style, nav, header")) {
+      const cls = prev.attr("class") || "";
+      const text = prev.text().trim();
+      if (text.length > 0 && text.length <= 80 && /\b(?:rounded-full|pill|badge)\b/i.test(cls)) {
+        pillBadgeAboveHeadingHints++;
+      }
+    }
+  }
+
+  // Repeated feature-card icon rows: exclude <footer> and <nav> (social/payment icons!),
+  // and exclude short inline navigation buttons.
+  let genericIconRowHints = 0;
+  const iconContainers = $("main, section, article, div, ul").toArray().filter(
+    (el) => $(el).closest("footer, nav, header").length === 0
   );
-  const distinctFontFamilyCount = fontFamilies.size;
-  const interFontOnlyHint = fontFamilies.size === 1 && fontFamilies.has("inter");
-  const spaceGroteskInstrumentSerifPairHint =
-    fontFamilies.has("space grotesk") && fontFamilies.has("instrument serif");
+  for (const el of iconContainers) {
+    if ($(el).children().length >= 3) {
+      let iconChildRun = 0;
+      for (const child of $(el).children().toArray()) {
+        const hasIcon = $(child).find("svg, i[class*='fa'], i[class*='bi'], i[class*='icon']").length > 0;
+        if (hasIcon) {
+          iconChildRun++;
+          if (iconChildRun === 3) {
+            genericIconRowHints++;
+            break;
+          }
+        } else {
+          iconChildRun = 0;
+        }
+      }
+    }
+  }
 
-  const emDashCount = (html.match(/—/g) || []).length;
-  const loremIpsumHint = /lorem ipsum/i.test(html);
+  // Font families from CSS + Google Fonts links + Tailwind arbitrary font classes
+  const fontFamilies = new Set<string>();
+  for (const m of inlineStyleBlocks.matchAll(/font-family\s*:\s*([^;]+);/gi)) {
+    const first = m[1].split(",")[0].replace(/["']/g, "").trim().toLowerCase();
+    if (first) fontFamilies.add(first);
+  }
+  for (const m of allClasses.join(" ").matchAll(/font-\[['"]?([^'"\[\]]+)['"]?\]/gi)) {
+    fontFamilies.add(m[1].trim().toLowerCase());
+  }
+  let googleFontsOnlyInter = false;
+  const googleFontLinks = $("link[href*='fonts.googleapis.com']").toArray().map((el) => $(el).attr("href") || "");
+  if (googleFontLinks.length > 0) {
+    const familiesInLinks: string[] = [];
+    for (const href of googleFontLinks) {
+      for (const m of href.matchAll(/family=([^&:]+)/gi)) {
+        familiesInLinks.push(decodeURIComponent(m[1]).replace(/\+/g, " ").trim().toLowerCase());
+      }
+    }
+    for (const f of familiesInLinks) fontFamilies.add(f);
+    if (familiesInLinks.length === 1 && familiesInLinks[0] === "inter") {
+      googleFontsOnlyInter = true;
+    }
+  }
+  const distinctFontFamilyCount = fontFamilies.size;
+  const interFontOnlyHint =
+    googleFontsOnlyInter || (fontFamilies.size === 1 && (fontFamilies.has("inter") || fontFamilies.has("__inter_") || Array.from(fontFamilies).some((f) => f.startsWith("__inter"))));
+  const spaceGroteskInstrumentSerifPairHint =
+    (fontFamilies.has("space grotesk") || fontFamilies.has("__space_grotesk_")) &&
+    (fontFamilies.has("instrument serif") || fontFamilies.has("__instrument_serif_"));
+
+  // Count em dashes ONLY in visible body text (never in JSON-LD, script code, or meta tags!).
+  const emDashCount = (visibleBodyText.match(/—/g) || []).length;
+  // Match lorem ipsum ONLY in visible text (never inside JS/CSS libraries).
+  const loremIpsumHint = /lorem\s+ipsum\s+dolor\s+sit\s+amet/i.test(visibleBodyText) || /\blorem ipsum\b/i.test(visibleBodyText);
+
+  // Weighted specificity-aware signal count (each strong signal contributes 1.5–2,
+  // mild signals contribute 0.5–1, so 3 ordinary CSS conventions don't trigger critical!).
+  const totalSignalCount =
+    (purpleBlueGradientHints > 0 ? 2 : 0) +
+    (gradientTextHints > 0 ? 1.5 : 0) +
+    (glassmorphismHints > 0 ? 1 : 0) +
+    (emojiInHeadingOrButtonCount > 0 ? 1.5 : 0) +
+    (pillBadgeAboveHeadingHints > 0 ? 1.5 : 0) +
+    (genericIconRowHints > 0 ? 1 : 0) +
+    (scrollFadeInAnimationHints > 0 ? 1 : 0) +
+    (cursorGlowOrParticleHints > 0 ? 2 : 0) +
+    (hoverOpacityFadeHints > 0 ? 1 : 0) +
+    (grainyTextureHints > 0 ? 1.5 : 0) +
+    (largeRadiusHints >= 2 ? 1 : largeRadiusHints === 1 ? 0.5 : 0) +
+    (interFontOnlyHint ? 0.5 : 0) +
+    (spaceGroteskInstrumentSerifPairHint ? 2 : 0) +
+    (emDashCount >= 5 ? 1.5 : emDashCount >= 3 ? 0.5 : 0) +
+    (buzzwordsFound.length >= 2 ? 1.5 : buzzwordsFound.length === 1 ? 0.5 : 0) +
+    (loremIpsumHint ? 3 : 0);
 
   const vibeCoded: VibeCodedSignals = {
     purpleBlueGradientHints,
@@ -896,72 +1235,57 @@ export function extractDeepSignals(html: string, serverHeaderValue?: string | nu
     buzzwordsFound,
     loremIpsumHint,
     distinctFontFamilyCount,
-    totalSignalCount:
-      (purpleBlueGradientHints > 0 ? 1 : 0) +
-      (gradientTextHints > 0 ? 1 : 0) +
-      (glassmorphismHints > 0 ? 1 : 0) +
-      (emojiInHeadingOrButtonCount > 0 ? 1 : 0) +
-      (pillBadgeAboveHeadingHints > 0 ? 1 : 0) +
-      (genericIconRowHints > 0 ? 1 : 0) +
-      (scrollFadeInAnimationHints > 0 ? 1 : 0) +
-      (cursorGlowOrParticleHints > 0 ? 1 : 0) +
-      (hoverOpacityFadeHints > 0 ? 1 : 0) +
-      (grainyTextureHints > 0 ? 1 : 0) +
-      (largeRadiusHints > 0 ? 1 : 0) +
-      (interFontOnlyHint ? 1 : 0) +
-      (spaceGroteskInstrumentSerifPairHint ? 1 : 0) +
-      (emDashCount >= 3 ? 1 : 0) +
-      (buzzwordsFound.length > 0 ? 1 : 0) +
-      (loremIpsumHint ? 1 : 0),
+    totalSignalCount: Math.round(totalSignalCount * 10) / 10,
   };
 
   /* ── Subresource Integrity (SRI) on cross-origin assets ─────────── */
-  const scriptTagsForSri = [...html.matchAll(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["'][^>]*>/gi)];
-  const crossOriginScriptTags = scriptTagsForSri.filter((m) => /^https?:\/\//i.test(m[1]) || m[1].startsWith("//"));
-  const crossOriginScriptsMissingIntegrity = crossOriginScriptTags.filter((m) => !/\bintegrity\s*=\s*["']/i.test(m[0])).length;
+  const scriptElsForSri = $("script[src]").toArray();
+  const crossOriginScripts = scriptElsForSri.filter((el) => {
+    const src = ($(el).attr("src") || "").trim();
+    return /^https?:\/\//i.test(src) || src.startsWith("//");
+  });
+  const crossOriginScriptsMissingIntegrity = crossOriginScripts.filter((el) => !($(el).attr("integrity") || "").trim()).length;
 
-  const linkTagsForSri = [...html.matchAll(/<link\b[^>]*\brel\s*=\s*["']stylesheet["'][^>]*>/gi)];
-  const crossOriginStylesheetTags = linkTagsForSri.filter((m) => /href\s*=\s*["'](https?:)?\/\//i.test(m[0]));
-  const crossOriginStylesheetsMissingIntegrity = crossOriginStylesheetTags.filter((m) => !/\bintegrity\s*=\s*["']/i.test(m[0])).length;
+  const stylesheetElsForSri = $("link[rel]").toArray().filter((el) => {
+    const rel = ($(el).attr("rel") || "").toLowerCase().split(/\s+/);
+    const href = ($(el).attr("href") || "").trim();
+    return rel.includes("stylesheet") && (/^https?:\/\//i.test(href) || href.startsWith("//"));
+  });
+  const crossOriginStylesheetsMissingIntegrity = stylesheetElsForSri.filter(
+    (el) => !($(el).attr("integrity") || "").trim()
+  ).length;
 
   const sri: SriSignals = {
-    crossOriginScriptCount: crossOriginScriptTags.length,
+    crossOriginScriptCount: crossOriginScripts.length,
     crossOriginScriptsMissingIntegrity,
-    crossOriginStylesheetCount: crossOriginStylesheetTags.length,
+    crossOriginStylesheetCount: stylesheetElsForSri.length,
     crossOriginStylesheetsMissingIntegrity,
   };
 
-  /* ── target="_blank" tabnabbing risk ─────────────────────────────
-   * A link that opens in a new tab without rel="noopener" (or
-   * "noreferrer", which implies it) gives the opened page a live
-   * `window.opener` reference back to the original tab — a known
-   * phishing/tabnabbing vector. Purely an HTML-level check, no new
-   * network request needed. */
-  const blankTargetLinks = [...html.matchAll(/<a\b[^>]*\btarget\s*=\s*["']_blank["'][^>]*>/gi)];
-  const blankTargetMissingNoopener = blankTargetLinks.filter(
-    (m) => !/\brel\s*=\s*["'][^"']*\b(noopener|noreferrer)\b/i.test(m[0])
-  ).length;
+  /* ── target="_blank" & robots indexing directives ───────────────── */
+  const blankTargetLinks = $("a[target]").toArray().filter((el) => ($(el).attr("target") || "").trim().toLowerCase() === "_blank");
+  const blankTargetMissingNoopener = blankTargetLinks.filter((el) => {
+    const rel = ($(el).attr("rel") || "").toLowerCase().split(/\s+/);
+    return !rel.includes("noopener") && !rel.includes("noreferrer");
+  }).length;
 
-  /* ── AI-training opt-out & header-level indexing block ───────────
-   * Two things a check that only reads the visible page would miss:
-   * (1) an X-Robots-Tag HTTP header can block indexing even when the
-   * HTML <meta name="robots"> looks fine — sites sometimes set one and
-   * forget the other; (2) "noai"/"noimageai" is an emerging opt-out
-   * signal (used by some AI-training crawlers) distinct from classic
-   * noindex — worth surfacing since it's part of the same "what can
-   * crawl this site" question as the GEO module. */
-  const metaRobotsMatch = html.match(/<meta[^>]+name\s*=\s*["']robots["'][^>]*content\s*=\s*["']([^"']*)["'][^>]*>/i);
-  const metaRobotsContent = (metaRobotsMatch ? metaRobotsMatch[1] : "").toLowerCase();
+  const metaRobotsContent = (doc.getMetaByName("robots") || "").toLowerCase();
+  const metaGooglebotContent = (doc.getMetaByName("googlebot") || "").toLowerCase();
+  const effectiveMetaRobots = [metaRobotsContent, metaGooglebotContent].filter(Boolean).join(", ");
   const xRobotsTagLower = (xRobotsTagValue || "").toLowerCase();
+
+  const metaBlocksIndexing = hasNoindexDirective(effectiveMetaRobots);
+  const headerBlocksIndexing = hasNoindexDirective(xRobotsTagLower);
+
   const linkSafety: LinkAndCrawlerSignals = {
     blankTargetLinkCount: blankTargetLinks.length,
     blankTargetMissingNoopener,
     xRobotsTagValue: xRobotsTagValue || null,
-    xRobotsTagBlocksIndexing: /\b(noindex)\b/.test(xRobotsTagLower),
+    xRobotsTagBlocksIndexing: headerBlocksIndexing,
     metaRobotsVsHeaderConflict:
-      /\b(noindex)\b/.test(xRobotsTagLower) !== /\b(noindex)\b/.test(metaRobotsContent) &&
-      (xRobotsTagLower.length > 0 || metaRobotsContent.length > 0),
-    aiTrainingOptOut: /\b(noai|noimageai)\b/.test(metaRobotsContent) || /\b(noai|noimageai)\b/.test(xRobotsTagLower),
+      (headerBlocksIndexing !== metaBlocksIndexing) && (xRobotsTagLower.length > 0 || effectiveMetaRobots.length > 0),
+    aiTrainingOptOut:
+      /\b(?:noai|noimageai)\b/.test(effectiveMetaRobots) || /\b(?:noai|noimageai)\b/.test(xRobotsTagLower),
   };
 
   /* ── CSP-relevant origins, bucketed by resource type ─────────── */
@@ -974,27 +1298,31 @@ export function extractDeepSignals(html: string, serverHeaderValue?: string | nu
       return null;
     }
   };
-  const collectOrigins = (re: RegExp): string[] => {
+  const collectOriginsFromEls = (els: Element[], attrName: string): string[] => {
     const set = new Set<string>();
-    for (const m of html.matchAll(re)) {
-      const o = originOf(m[1]);
+    for (const el of els) {
+      const val = ($(el).attr(attrName) || "").trim();
+      const o = originOf(val);
       if (o) set.add(o);
     }
     return Array.from(set);
   };
   const FONT_HOSTS = /fonts\.gstatic\.com|use\.typekit\.net|fonts\.cdnfonts\.com/i;
-  const rawScriptOrigins = collectOrigins(/<script\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi);
-  const rawStyleOrigins = collectOrigins(/<link\b[^>]*\brel\s*=\s*["']stylesheet["'][^>]*\bhref\s*=\s*["']([^"']+)["']/gi);
-  const imageOrigins = collectOrigins(/<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi);
-  const frameOrigins = collectOrigins(/<iframe\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/gi);
-  const preconnectOrigins = collectOrigins(/<link\b[^>]*\brel\s*=\s*["']preconnect["'][^>]*\bhref\s*=\s*["']([^"']+)["']/gi);
+  const rawScriptOrigins = collectOriginsFromEls($("script[src]").toArray(), "src");
+  const stylesheetEls = $("link[rel]").toArray().filter((el) =>
+    ($(el).attr("rel") || "").toLowerCase().split(/\s+/).includes("stylesheet")
+  );
+  const rawStyleOrigins = collectOriginsFromEls(stylesheetEls, "href");
+  const imageOrigins = collectOriginsFromEls($("img[src]").toArray(), "src");
+  const frameOrigins = collectOriginsFromEls($("iframe[src]").toArray(), "src");
+  const preconnectEls = $("link[rel]").toArray().filter((el) =>
+    ($(el).attr("rel") || "").toLowerCase().split(/\s+/).includes("preconnect")
+  );
+  const preconnectOrigins = collectOriginsFromEls(preconnectEls, "href");
   const fontOrigins = Array.from(
     new Set([...rawStyleOrigins.filter((o) => FONT_HOSTS.test(o)), ...preconnectOrigins.filter((o) => FONT_HOSTS.test(o))])
   );
   const styleOrigins = rawStyleOrigins.filter((o) => !FONT_HOSTS.test(o));
-  // connect-src can't be fully derived from static HTML (XHR/fetch calls are
-  // invisible pre-execution) — best-effort from known analytics/beacon
-  // script origins, which is a defensible floor rather than a guess.
   const connectOrigins = rawScriptOrigins.filter((o) =>
     /google-analytics\.com|analytics\.google\.com|googletagmanager\.com|segment\.(io|com)|sentry\.io|mixpanel\.com|amplitude\.com/i.test(o)
   );
@@ -1007,6 +1335,7 @@ export function extractDeepSignals(html: string, serverHeaderValue?: string | nu
     fontOrigins,
     connectOrigins,
   };
+  void effectiveBaseUrl;
 
   return {
     accessibility,

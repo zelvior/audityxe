@@ -1,1549 +1,1213 @@
 "use strict";
-var __createBinding = (this && this.__createBinding) || (Object.create ? (function(o, m, k, k2) {
-    if (k2 === undefined) k2 = k;
-    var desc = Object.getOwnPropertyDescriptor(m, k);
-    if (!desc || ("get" in desc ? !m.__esModule : desc.writable || desc.configurable)) {
-      desc = { enumerable: true, get: function() { return m[k]; } };
-    }
-    Object.defineProperty(o, k2, desc);
-}) : (function(o, m, k, k2) {
-    if (k2 === undefined) k2 = k;
-    o[k2] = m[k];
-}));
-var __setModuleDefault = (this && this.__setModuleDefault) || (Object.create ? (function(o, v) {
-    Object.defineProperty(o, "default", { enumerable: true, value: v });
-}) : function(o, v) {
-    o["default"] = v;
-});
-var __importStar = (this && this.__importStar) || (function () {
-    var ownKeys = function(o) {
-        ownKeys = Object.getOwnPropertyNames || function (o) {
-            var ar = [];
-            for (var k in o) if (Object.prototype.hasOwnProperty.call(o, k)) ar[ar.length] = k;
-            return ar;
-        };
-        return ownKeys(o);
-    };
-    return function (mod) {
-        if (mod && mod.__esModule) return mod;
-        var result = {};
-        if (mod != null) for (var k = ownKeys(mod), i = 0; i < k.length; i++) if (k[i] !== "default") __createBinding(result, mod, k[i]);
-        __setModuleDefault(result, mod);
-        return result;
-    };
-})();
 Object.defineProperty(exports, "__esModule", { value: true });
+exports.SsrfBlockedError = exports.detectSiteContext = void 0;
+exports.normalizeAuditUrl = normalizeAuditUrl;
+exports.fetchPageSnapshot = fetchPageSnapshot;
+exports.analyzeHtmlStructureAndContent = analyzeHtmlStructureAndContent;
+exports.computeReadability = computeReadability;
+exports.analyzeSecurityHeaders = analyzeSecurityHeaders;
+exports.probeActiveCors = probeActiveCors;
+exports.analyzeRedirectsAndCookies = analyzeRedirectsAndCookies;
+exports.parseSingleSetCookie = parseSingleSetCookie;
+exports.scoreFromFindings = scoreFromFindings;
+exports.deriveCategoriesAndOverall = deriveCategoriesAndOverall;
+exports.buildFixesFromSnapshot = buildFixesFromSnapshot;
 exports.runAudit = runAudit;
-const ai_1 = require("./ai");
-const deep_signals_1 = require("./deep-signals");
-const network_checks_1 = require("./network-checks");
-const audit_modules_1 = require("./audit-modules");
+const html_parse_1 = require("./html-parse");
+const site_context_1 = require("./site-context");
+Object.defineProperty(exports, "detectSiteContext", { enumerable: true, get: function () { return site_context_1.detectSiteContext; } });
 const url_safety_1 = require("./url-safety");
+Object.defineProperty(exports, "SsrfBlockedError", { enumerable: true, get: function () { return url_safety_1.SsrfBlockedError; } });
 const pagespeed_1 = require("./pagespeed");
 const crux_1 = require("./crux");
-const tls_check_1 = require("./tls-check");
-const dns_email_auth_1 = require("./dns-email-auth");
-const dns_security_1 = require("./dns-security");
-const site_context_1 = require("./site-context");
 const legal_pages_1 = require("./legal-pages");
-const site_crawl_1 = require("./site-crawl");
-const CATEGORY_META = [
-    { key: "messaging", label: "Messaging & Copy Clarity" },
-    { key: "uiux", label: "UI/UX & Visual Hierarchy" },
-    { key: "cro", label: "Conversion Rate Optimization" },
-    { key: "seo", label: "Technical & Metadata Health" },
-    { key: "brand", label: "Brand Distinctiveness" },
-    { key: "security", label: "Security & Performance" },
-];
-function normalizeUrl(raw) {
-    let u = raw.trim();
-    if (!/^https?:\/\//i.test(u))
-        u = "https://" + u;
-    return u;
+const audit_modules_1 = require("./audit-modules");
+const deep_signals_1 = require("./deep-signals");
+const ai_1 = require("./ai");
+const audit_modes_1 = require("./audit-modes");
+const BROWSER_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+const MAX_URL_LENGTH = 2048;
+function headersToRecord(headers) {
+    const out = {};
+    headers.forEach((value, key) => {
+        out[key.toLowerCase()] = value;
+    });
+    return out;
 }
-function hostOf(u) {
+function normalizeAuditUrl(rawUrl, options = {}) {
+    const trimmed = (rawUrl || "").trim();
+    if (!trimmed)
+        throw new Error("A URL is required.");
+    if (trimmed.length > MAX_URL_LENGTH)
+        throw new Error("That URL is too long.");
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    let parsed;
     try {
-        return new URL(u).hostname.replace(/^www\./, "");
+        parsed = new URL(withScheme);
     }
     catch {
-        return u.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
+        throw new Error("Please enter a valid website URL (for example, https://example.com).");
     }
-}
-function clamp(n, min = 0, max = 10) {
-    return Math.max(min, Math.min(max, n));
-}
-/** A handful of well-known AI answer-engine crawler user-agents worth
- * checking robots.txt for by name — not exhaustive, but covers the
- * major ones a site owner would actually want to reason about. */
-const KNOWN_AI_CRAWLERS = [
-    "GPTBot",
-    "ChatGPT-User",
-    "ClaudeBot",
-    "Claude-Web",
-    "anthropic-ai",
-    "PerplexityBot",
-    "Google-Extended",
-    "CCBot",
-    "Bytespider",
-    "Applebot-Extended",
-];
-function extractSignals(html, finalUrl) {
-    const get = (re) => {
-        const m = html.match(re);
-        return m ? m[1].trim() : "";
-    };
-    const has = (re) => re.test(html);
-    const titleTag = get(/<title[^>]*>([\s\S]*?)<\/title>/i);
-    const metaDescription = get(/<meta[^>]+name=["']description["'][^>]*content=["']([^"']*)["']/i);
-    const h1Matches = [...html.matchAll(/<h1\b[^>]*>([\s\S]*?)<\/h1>/gi)];
-    const h2Matches = [...html.matchAll(/<h2\b[^>]*>([\s\S]*?)<\/h2>/gi)];
-    const h1Text = h1Matches[0] ? h1Matches[0][1].replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim() : "";
-    // Heading order sanity: collect all heading levels in document order and
-    // flag if a deeper level (e.g. h3) appears before any h2 has appeared.
-    const headingSeq = [...html.matchAll(/<h([1-6])\b/gi)].map((m) => Number(m[1]));
-    let headingOrderValid = true;
-    let seenMax = 0;
-    for (const level of headingSeq) {
-        if (level > seenMax + 1 && seenMax !== 0)
-            headingOrderValid = false;
-        seenMax = Math.max(seenMax, level);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new Error("Only HTTP and HTTPS URLs can be audited.");
     }
-    const imgTags = [...html.matchAll(/<img\b[^>]*>/gi)];
-    const imgMissingAlt = imgTags.filter((m) => !/alt\s*=\s*["'][^"']*["']/i.test(m[0]) || /alt\s*=\s*["']\s*["']/i.test(m[0])).length;
-    const imgLazyCount = imgTags.filter((m) => /loading\s*=\s*["']lazy["']/i.test(m[0])).length;
-    const h3Matches = [...html.matchAll(/<h3\b[^>]*>([\s\S]*?)<\/h3>/gi)];
-    const cleanHeadingText = (raw) => raw.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim().toLowerCase();
-    const dupeTexts = (matches) => {
-        const seen = new Map();
-        matches.forEach((m) => {
-            const t = cleanHeadingText(m[1]);
-            if (t)
-                seen.set(t, (seen.get(t) || 0) + 1);
-        });
-        return Array.from(seen.entries()).filter(([, count]) => count > 1).map(([t]) => t);
-    };
-    const duplicateH2Texts = dupeTexts(h2Matches);
-    const duplicateH3Texts = dupeTexts(h3Matches);
-    const iframeTags = [...html.matchAll(/<iframe\b[^>]*>/gi)];
-    const iframeMissingDimensions = iframeTags.filter((m) => !/\bwidth\s*=/i.test(m[0]) || !/\bheight\s*=/i.test(m[0])).length;
-    const bodyMatch = html.match(/<body[\s\S]*?>([\s\S]*)<\/body>/i);
-    const bodyHtml = bodyMatch ? bodyMatch[1] : html;
-    const visibleText = bodyHtml
-        .replace(/<script[\s\S]*?<\/script>/gi, " ")
-        .replace(/<style[\s\S]*?<\/style>/gi, " ")
-        .replace(/<[^>]+>/g, " ")
-        .replace(/&nbsp;|&amp;|&#\d+;/g, " ")
-        .replace(/\s+/g, " ")
-        .trim();
-    const wordCount = visibleText ? visibleText.split(" ").length : 0;
-    // Flesch-Kincaid grade level: sentence count via terminal punctuation,
-    // syllable count via a standard vowel-group heuristic (no NLP dependency).
-    const sentenceCount = Math.max(1, (visibleText.match(/[.!?]+(?:\s|$)/g) || []).length);
-    const words = visibleText.split(" ").filter(Boolean);
-    const countSyllables = (word) => {
-        const w = word.toLowerCase().replace(/[^a-z]/g, "");
-        if (!w)
-            return 0;
-        const groups = w.match(/[aeiouy]+/g);
-        let count = groups ? groups.length : 1;
-        if (w.endsWith("e") && count > 1)
-            count -= 1;
-        return Math.max(1, count);
-    };
-    const syllableCount = words.reduce((sum, w) => sum + countSyllables(w), 0);
-    const fleschKincaidGrade = words.length > 0
-        ? Math.round((0.39 * (words.length / sentenceCount) + 11.8 * (syllableCount / words.length) - 15.59) * 10) / 10
-        : null;
-    const readingTimeMinutes = Math.max(1, Math.round(wordCount / 200));
-    const buttonWords = /(get started|sign up|sign in|log in|try (it )?free|book a demo|contact sales|buy now|start free|subscribe|join now|download|add to cart|request a quote|analyze now|learn more|shop now|order now|schedule a call)/gi;
-    const buttonTags = bodyHtml.match(/<button\b[^>]*>[\s\S]*?<\/button>/gi) || [];
-    const ctaAnchors = bodyHtml.match(/<a\b[^>]*class=["'][^"']*(btn|button|cta)[^"']*["'][^>]*>/gi) || [];
-    const ctaButtonCount = buttonTags.length + ctaAnchors.length + (bodyHtml.match(buttonWords) || []).length;
-    // Above-the-fold approximation: first 15% of body markup contains a CTA signal.
-    const foldSlice = bodyHtml.slice(0, Math.max(1800, Math.floor(bodyHtml.length * 0.2)));
-    const hasAboveFoldCta = buttonWords.test(foldSlice) || /<button\b/i.test(foldSlice) || /class=["'][^"']*(btn|button|cta)/i.test(foldSlice);
-    const scriptTags = [...html.matchAll(/<script\b([^>]*)>/gi)];
-    const externalScriptCount = scriptTags.filter((m) => /src\s*=/i.test(m[1])).length;
-    const stylesheetLinks = [...html.matchAll(/<link\b([^>]*rel=["']stylesheet["'][^>]*)>/gi)];
-    const renderBlockingStylesheets = stylesheetLinks.filter((m) => !/media\s*=\s*["']print["']/i.test(m[1]) && !/preload/i.test(m[1])).length;
-    const fontFamilies = new Set([...html.matchAll(/font-family\s*:\s*([^;"'\}]+)/gi)].map((m) => m[1].split(",")[0].trim().toLowerCase()));
-    const robotsContent = get(/<meta[^>]+name=["']robots["'][^>]*content=["']([^"']*)["']/i);
+    const safe = (0, url_safety_1.validateTargetUrl)(parsed.toString(), { allowLocal: options.allowLocal });
+    safe.hash = "";
+    return safe.toString();
+}
+/**
+ * Fetches a URL following redirects manually so we can measure TRUE TTFB
+ * (time until headers of the final 2xx HTML response arrive — NOT full body
+ * download + redirects!) and detect redirect loops, missing HTTPS upgrades,
+ * and HTTPS -> HTTP downgrades accurately.
+ */
+async function fetchPageSnapshot(targetUrl, timeoutMs = 12000, allowLocal = false) {
+    const redirectChain = [];
+    const visited = new Set();
+    let currentUrl = targetUrl;
+    let httpsDowngradeDetected = false;
+    let redirectLoopDetected = false;
+    let httpsUpgradeMissing = false;
+    const startAll = Date.now();
+    let lastRes = null;
+    let finalHeaders = {};
+    let setCookieHeaders = [];
+    let ttfbMs = 0;
+    for (let hop = 0; hop < 10; hop++) {
+        if (visited.has(currentUrl)) {
+            redirectLoopDetected = true;
+            break;
+        }
+        visited.add(currentUrl);
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), timeoutMs);
+        const hopStart = Date.now();
+        try {
+            const res = await (0, url_safety_1.fetchSafe)(currentUrl, {
+                method: "GET",
+                redirect: "manual",
+                timeoutMs,
+                allowLocal,
+                headers: {
+                    "User-Agent": BROWSER_UA,
+                    Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Accept-Language": "en-US,en;q=0.9",
+                },
+            }).finally(() => clearTimeout(timer));
+            const hopTtfb = Date.now() - hopStart;
+            const loc = res.headers.get("location");
+            const hdrs = headersToRecord(res.headers);
+            const isRedirect = res.status >= 300 && res.status < 400 && !!loc;
+            redirectChain.push({
+                url: currentUrl,
+                status: res.status,
+                location: loc,
+                server: hdrs["server"] || null,
+                xPoweredBy: hdrs["x-powered-by"] || null,
+                via: hdrs["via"] || null,
+                timingMs: hopTtfb,
+            });
+            if (isRedirect && loc) {
+                let nextAbs = null;
+                try {
+                    nextAbs = new URL(loc, currentUrl).toString();
+                    (0, url_safety_1.validateTargetUrl)(nextAbs, { allowLocal });
+                }
+                catch {
+                    nextAbs = null;
+                }
+                if (nextAbs && currentUrl.startsWith("https://") && nextAbs.startsWith("http://")) {
+                    httpsDowngradeDetected = true;
+                }
+                if (nextAbs) {
+                    await res.body?.cancel().catch(() => { });
+                    currentUrl = nextAbs;
+                    continue;
+                }
+            }
+            lastRes = res;
+            finalHeaders = hdrs;
+            ttfbMs = hopTtfb;
+            setCookieHeaders =
+                typeof res.headers.getSetCookie === "function"
+                    ? res.headers.getSetCookie()
+                    : hdrs["set-cookie"]
+                        ? [hdrs["set-cookie"]]
+                        : [];
+            break;
+        }
+        catch (err) {
+            clearTimeout(timer);
+            if (hop === 0 && !lastRes) {
+                return {
+                    requestedUrl: targetUrl,
+                    finalUrl: currentUrl,
+                    statusCode: 0,
+                    headers: {},
+                    setCookieHeaders: [],
+                    html: "",
+                    ttfbMs: 0,
+                    totalFetchMs: Date.now() - startAll,
+                    redirectChain,
+                    httpsUpgradeMissing: targetUrl.startsWith("http://"),
+                    httpsDowngradeDetected: false,
+                    redirectLoopDetected: false,
+                    cookiesOmittedPossiblyBotGated: false,
+                    error: err instanceof Error ? err.message : "Failed to fetch page.",
+                };
+            }
+            break;
+        }
+    }
+    const finalUrl = currentUrl;
+    if (targetUrl.startsWith("http://") && !finalUrl.startsWith("https://") && !redirectLoopDetected) {
+        httpsUpgradeMissing = true;
+    }
+    let html = "";
+    let totalFetchMs = Date.now() - startAll;
+    let cookiesOmittedPossiblyBotGated = false;
+    if (lastRes) {
+        try {
+            html = await lastRes.text();
+        }
+        catch {
+            html = "";
+        }
+        totalFetchMs = Date.now() - startAll;
+        if (setCookieHeaders.length === 0 &&
+            (lastRes.status === 403 ||
+                lastRes.status === 429 ||
+                /cf-mitigated|x-vercel-mitigated/i.test(Object.keys(finalHeaders).join(",")))) {
+            cookiesOmittedPossiblyBotGated = true;
+        }
+    }
     return {
-        title: titleTag,
+        requestedUrl: targetUrl,
+        finalUrl,
+        statusCode: lastRes?.status ?? 0,
+        headers: finalHeaders,
+        setCookieHeaders,
+        html,
+        ttfbMs,
+        totalFetchMs,
+        redirectChain,
+        httpsUpgradeMissing,
+        httpsDowngradeDetected,
+        redirectLoopDetected,
+        cookiesOmittedPossiblyBotGated,
+        error: !lastRes ? "Failed to fetch page." : undefined,
+    };
+}
+function analyzeHtmlStructureAndContent(html, xRobotsTag = null) {
+    const doc = (0, html_parse_1.parseHtmlDocument)(html);
+    const { $ } = doc;
+    // 1. HTML5 DOCTYPE (BOM & comment tolerant)
+    const hasDoctype = (0, html_parse_1.hasHtml5Doctype)(html);
+    // 2. Mixed content (excludes <a href="http://..."> and <link rel="canonical" href="http://...">!)
+    const mixedContentUrls = [];
+    const addMixed = (raw) => {
+        if (!raw)
+            return;
+        const trimmed = raw.trim();
+        if (/^http:\/\//i.test(trimmed) && !mixedContentUrls.includes(trimmed)) {
+            mixedContentUrls.push(trimmed);
+        }
+    };
+    const extractSrcsetUrls = (srcset) => {
+        for (const entry of srcset.split(",")) {
+            const u = entry.trim().split(/\s+/)[0];
+            if (u)
+                addMixed(u);
+        }
+    };
+    $('img[src], iframe[src], script[src], object[data], embed[src], audio[src], video[src], source[src], track[src], form[action]').each((_, el) => {
+        const $el = $(el);
+        const attr = $el.is("object") ? "data" : $el.is("form") ? "action" : "src";
+        addMixed($el.attr(attr));
+    });
+    $("img[srcset], source[srcset]").each((_, el) => {
+        const s = $(el).attr("srcset");
+        if (s)
+            extractSrcsetUrls(s);
+    });
+    const cssUrlRe = /url\(\s*['"]?(http:\/\/[^'")\s]+)['"]?\s*\)/gi;
+    $("style").each((_, el) => {
+        const css = $(el).html() || "";
+        for (const m of css.matchAll(cssUrlRe))
+            addMixed(m[1]);
+    });
+    $("[style]").each((_, el) => {
+        const styleAttr = $(el).attr("style") || "";
+        for (const m of styleAttr.matchAll(cssUrlRe))
+            addMixed(m[1]);
+    });
+    // 3. Image alt coverage (allows alt="" for decorative images; includes <input type="image"> and <area>!)
+    let totalImages = 0;
+    let imagesMissingAlt = 0;
+    $("img").each((_, el) => {
+        totalImages++;
+        if ($(el).attr("alt") === undefined)
+            imagesMissingAlt++;
+    });
+    let hasInputImageMissingAlt = false;
+    $('input[type="image" i]').each((_, el) => {
+        totalImages++;
+        const alt = $(el).attr("alt");
+        const aria = $(el).attr("aria-label") || $(el).attr("aria-labelledby") || $(el).attr("title");
+        if (alt === undefined && !aria) {
+            imagesMissingAlt++;
+            hasInputImageMissingAlt = true;
+        }
+    });
+    let hasAreaMissingAlt = false;
+    $("area[href]").each((_, el) => {
+        totalImages++;
+        const alt = $(el).attr("alt");
+        const aria = $(el).attr("aria-label") || $(el).attr("aria-labelledby");
+        if (alt === undefined && !aria) {
+            imagesMissingAlt++;
+            hasAreaMissingAlt = true;
+        }
+    });
+    // 4. Heading hierarchy (DOM-based, ignores <script>, <style>, <svg><title>, <noscript>, <template>)
+    const headings = [];
+    $("h1, h2, h3, h4, h5, h6").each((_, el) => {
+        if ($(el).closest("svg, noscript, template").length > 0)
+            return;
+        const tag = el.tagName.toLowerCase();
+        const level = Number(tag.slice(1));
+        const text = $(el).text().replace(/\s+/g, " ").trim();
+        headings.push({ level, text });
+    });
+    const h1s = headings.filter((h) => h.level === 1);
+    const h1Count = h1s.length;
+    const h1Texts = h1s.map((h) => h.text).filter(Boolean);
+    const headingOrderIssues = [];
+    if (headings.length > 0 && headings[0].level > 1) {
+        headingOrderIssues.push(`Document starts with <h${headings[0].level}> without a leading <h1>.`);
+    }
+    for (let i = 1; i < headings.length; i++) {
+        const prev = headings[i - 1].level;
+        const curr = headings[i].level;
+        if (curr > prev + 1) {
+            headingOrderIssues.push(`Heading level jumps from <h${prev}> to <h${curr}> (skipped <h${prev + 1}>).`);
+        }
+    }
+    // 5. Forms & unlabeled fields (includes <select>, <textarea>, <input> inside <form>)
+    let formsCount = 0;
+    let formFieldsTotal = 0;
+    let formFieldsUnlabeled = 0;
+    const labelForIds = new Set();
+    $("label[for]").each((_, el) => {
+        const id = ($(el).attr("for") || "").trim();
+        if (id)
+            labelForIds.add(id);
+    });
+    $("form").each((_, form) => {
+        formsCount++;
+        $(form)
+            .find("input, select, textarea")
+            .each((_, field) => {
+            const $f = $(field);
+            if ($f.is("input")) {
+                const t = ($f.attr("type") || "text").toLowerCase();
+                if (["hidden", "submit", "button", "reset", "image"].includes(t))
+                    return;
+            }
+            formFieldsTotal++;
+            const id = ($f.attr("id") || "").trim();
+            const hasWrappingLabel = $f.parents("label").length > 0;
+            const hasForLabel = id ? labelForIds.has(id) : false;
+            const hasAria = !!(($f.attr("aria-label") || "").trim() || ($f.attr("aria-labelledby") || "").trim() || ($f.attr("title") || "").trim());
+            if (!hasWrappingLabel && !hasForLabel && !hasAria) {
+                formFieldsUnlabeled++;
+            }
+        });
+    });
+    // 6. Meta refresh redirect (ONLY actual redirect `content="0; url=..."` — NOT periodic `content="300"`!)
+    let hasMetaRefreshRedirect = false;
+    $('meta[http-equiv="refresh" i]').each((_, el) => {
+        const content = ($(el).attr("content") || "").trim();
+        if (/^\d+(?:\.\d+)?\s*;\s*url\s*=/i.test(content)) {
+            hasMetaRefreshRedirect = true;
+        }
+    });
+    // 7. Skip link (broad WCAG-compliant detection)
+    let hasSkipLink = false;
+    $('a[href^="#"]').each((_, el) => {
+        const href = ($(el).attr("href") || "").trim();
+        const text = $(el).text().replace(/\s+/g, " ").trim();
+        const aria = ($(el).attr("aria-label") || "").trim();
+        if (/^#(?:main|content|skip|primary|main-content|maincontent)$/i.test(href) ||
+            /skip\s+to\s+(?:main\s+)?(?:content|nav)|skip\s+nav|aller\s+au\s+contenu|zum\s+inhalt/i.test(`${text} ${aria}`)) {
+            hasSkipLink = true;
+        }
+    });
+    // 8. Title, meta description, robots/noindex, canonical, viewport, lang
+    const titleText = ($("title").first().text() || "").trim();
+    const titleLength = titleText.length;
+    const metaDescription = ($('meta[name="description" i]').first().attr("content") || "").trim();
+    const metaDescriptionLength = metaDescription.length;
+    const metaRobots = $('meta[name="robots" i], meta[name="googlebot" i]')
+        .toArray()
+        .map((el) => $(el).attr("content") || "")
+        .join(", ") || null;
+    const isNoindex = (0, html_parse_1.hasNoindexDirective)(metaRobots, xRobotsTag);
+    const hasCanonical = $('link[rel="canonical" i][href]').length > 0;
+    const hasViewport = $('meta[name="viewport" i]').length > 0;
+    const hasLangAttribute = !!($("html").first().attr("lang") || "").trim();
+    // 9. Visible text, JS-rendered shell detection, word count
+    const visibleText = doc.visibleBodyText;
+    const wordCount = visibleText ? visibleText.split(/\s+/).filter(Boolean).length : 0;
+    const isJsRenderedShell = wordCount < 120 &&
+        (/<div[^>]+id=["'](?:root|app|__next|___gatsby|nuxt|svelte)["']/i.test(html) ||
+            /<script[^>]+src=["'][^"']*\/_next\//i.test(html) ||
+            /(?:You need to enable JavaScript|enable JavaScript to run this app)/i.test(html));
+    // 10. DOM-based CTA detection (no double-counting!)
+    let ctaCount = 0;
+    let hasAboveFoldCta = false;
+    const ctaTextRe = /\b(?:get started|start free|start trial|try free|sign up|signup|subscribe|buy now|shop now|book a demo|request demo|contact us|talk to sales|join now|download|claim|order now|get quote|start now|get audityxe score|get in touch)\b/i;
+    const ctaActionSelector = 'a[href], button, input[type="submit" i], input[type="button" i], [role="button"]';
+    const $visibleDoc = (0, html_parse_1.parseHtmlDocument)(html);
+    const $vis = $visibleDoc.$;
+    $vis("script, style, noscript, svg, template").remove();
+    let seenInMainOrBelow = 0;
+    $vis(ctaActionSelector).each((_, el) => {
+        const $el = $vis(el);
+        if ($el.closest("nav, footer, [role='navigation'], [role='contentinfo']").length > 0) {
+            return;
+        }
+        const label = `${$el.text()} ${$el.attr("value") || ""} ${$el.attr("aria-label") || ""}`.replace(/\s+/g, " ").trim();
+        const cls = `${$el.attr("class") || ""}`.toLowerCase();
+        const looksLikeCta = ctaTextRe.test(label) ||
+            /\b(?:btn-primary|cta-button|button-primary|primary-cta)\b/.test(cls) ||
+            $el.is("button, input[type='submit'], [role='button']");
+        if (!looksLikeCta)
+            return;
+        ctaCount++;
+        const inHeroOrHeader = $el.closest("header, [class*='hero' i], [id*='hero' i], [class*='banner' i], [class*='above-fold' i]").length > 0 ||
+            seenInMainOrBelow < 25;
+        if (inHeroOrHeader) {
+            hasAboveFoldCta = true;
+        }
+        seenInMainOrBelow++;
+    });
+    // 11. Readability (Flesch-Kincaid — non-Latin & periodless-safe!)
+    const readability = computeReadability(visibleText);
+    return {
+        hasDoctype,
+        mixedContentUrls,
+        totalImages,
+        imagesMissingAlt,
+        hasInputImageMissingAlt,
+        hasAreaMissingAlt,
+        h1Count,
+        h1Texts,
+        headingOrderIssues,
+        formsCount,
+        formFieldsTotal,
+        formFieldsUnlabeled,
+        hasMetaRefreshRedirect,
+        hasSkipLink,
+        titleText,
+        titleLength,
         metaDescription,
-        h1Count: h1Matches.length,
-        h1Text,
-        h2Count: h2Matches.length,
+        metaDescriptionLength,
+        isNoindex,
+        hasCanonical,
+        hasViewport,
+        hasLangAttribute,
         wordCount,
-        headingOrderValid,
-        duplicateTitleAndH1: !!(titleTag && h1Text && titleTag.trim().toLowerCase() === h1Text.trim().toLowerCase()),
-        duplicateH2Texts,
-        duplicateH3Texts,
-        readingTimeMinutes,
-        fleschKincaidGrade,
-        hasViewport: has(/<meta[^>]+name=["']viewport["']/i),
-        viewportHasInitialScale: has(/<meta[^>]+name=["']viewport["'][^>]*initial-scale/i),
-        imgTotal: imgTags.length,
-        imgMissingAlt,
-        imgLazyCount,
-        iframeTotal: iframeTags.length,
-        iframeMissingDimensions,
-        ariaLandmarkCount: (html.match(/role\s*=\s*["'](banner|navigation|main|contentinfo|search)["']/gi) || []).length +
-            (html.match(/<(nav|main|header|footer)\b/gi) || []).length,
-        inlineStyleCount: (html.match(/style\s*=\s*["']/gi) || []).length,
-        fontFamilyCount: fontFamilies.size,
-        formCount: (html.match(/<form\b/gi) || []).length,
-        inputCount: (html.match(/<input\b/gi) || []).length,
-        ctaButtonCount,
+        isJsRenderedShell,
+        ctaCount,
         hasAboveFoldCta,
-        linkCount: (html.match(/<a\b[^>]*href=/gi) || []).length,
-        telOrMailtoLinks: (html.match(/href\s*=\s*["'](tel:|mailto:)/gi) || []).length,
-        isHttps: finalUrl.startsWith("https://"),
-        htmlLangSet: /<html[^>]+lang=["'][a-zA-Z-]+["']/i.test(html),
-        charsetSet: /<meta[^>]+charset\s*=/i.test(html),
-        hasCanonical: has(/<link[^>]+rel=["']canonical["']/i),
-        hasRobotsMeta: !!robotsContent,
-        robotsBlocksIndexing: /noindex/i.test(robotsContent),
-        hasStructuredData: has(/<script[^>]+type=["']application\/ld\+json["']/i),
-        scriptCount: scriptTags.length,
-        externalScriptCount,
-        renderBlockingStylesheets,
-        htmlSizeKb: Math.round((html.length / 1024) * 10) / 10,
-        hasFavicon: has(/<link[^>]+rel=["'](?:shortcut )?icon["']/i),
-        hasAppleTouchIcon: has(/<link[^>]+rel=["']apple-touch-icon["']/i),
-        hasOgImage: has(/<meta[^>]+property=["']og:image["']/i),
-        hasOgTitle: has(/<meta[^>]+property=["']og:title["']/i),
-        hasOgDescription: has(/<meta[^>]+property=["']og:description["']/i),
-        hasTwitterCard: has(/<meta[^>]+name=["']twitter:card["']/i),
-        hasThemeColor: has(/<meta[^>]+name=["']theme-color["']/i),
-        hasManifest: has(/<link[^>]+rel=["']manifest["']/i),
-        // Populated by auditOne() after this function returns — placeholders here.
-        robotsTxt: { fetched: false, exists: false, blocksAllCrawlers: false, referencesSitemap: false, sitemapUrls: [], ruleCount: 0, checkedUrl: "", httpStatus: null, aiBotsBlocked: [] },
-        llmsTxt: { fetched: false, exists: false, httpStatus: null, hasContent: false, checkedUrl: "" },
-        sitemap: { fetched: false, exists: false, isValidXml: false, urlCount: 0, hasLastmod: false, isSitemapIndex: false, checkedUrl: "", httpStatus: null },
-        security: {
-            finalIsHttps: finalUrl.startsWith("https://"),
-            redirectHopCount: 0,
-            httpDowngradeDetected: false,
-            responseTimeMs: 0,
-            hasHsts: false,
-            hstsMaxAge: null,
-            hstsIncludesSubDomains: false,
-            hstsPreload: false,
-            hasCsp: false,
-            cspAllowsUnsafeInline: false,
-            cspAllowsUnsafeEval: false,
-            cspAllowsWildcardSource: false,
-            cspStyleAllowsUnsafeInline: false,
-            cspHasObjectSrcNone: false,
-            cspRestrictsBaseUri: false,
-            cspHasFrameAncestors: false,
-            cspUsesNonceOrStrictDynamic: false,
-            hasCspReportOnly: false,
-            hasXFrameOptions: false,
-            hasXContentTypeOptions: false,
-            hasReferrerPolicy: false,
-            referrerPolicyIsWeak: false,
-            hasPermissionsPolicy: false,
-            hasCoop: false,
-            hasCoep: false,
-            hasCorp: false,
-            hasClearSiteData: false,
-            exposesServerHeader: false,
-            serverHeaderValue: null,
-            exposesPoweredBy: false,
-            poweredByValue: null,
-            hasCacheControl: false,
-            cacheControlIsPublicOnSensitivePage: false,
-            hasCompression: false,
-            contentEncoding: null,
-            hasDoctype: /^\s*<!doctype html/i.test(html),
-            hasMetaRefresh: has(/<meta[^>]+http-equiv\s*=\s*["']refresh["']/i),
-            mixedContentCount: finalUrl.startsWith("https://")
-                ? (html.match(/\b(?:src|href)\s*=\s*["']http:\/\/(?!localhost|127\.0\.0\.1)[^"']+["']/gi) || []).length
-                : 0,
-            cookieCount: 0,
-            cookiesMissingSecure: 0,
-            cookiesMissingHttpOnly: 0,
-            cookiesMissingSameSite: 0,
-            cookiesPersistentCount: 0,
-            cookiesSessionCount: 0,
-            cookiesTrackingSuspectedCount: 0,
-            formCountTotal: (html.match(/<form\b/gi) || []).length,
-            formsWithInsecureAction: finalUrl.startsWith("https://")
-                ? [...html.matchAll(/<form\b[^>]*action\s*=\s*["'](http:\/\/[^"']+)["']/gi)].filter((m) => !/^http:\/\/(localhost|127\.0\.0\.1)/i.test(m[1])).length
-                : 0,
-            corsAllowsAnyOrigin: false,
-            corsAllowsCredentialsWithWildcard: false,
-            xRobotsTagValue: null,
+        readability,
+    };
+}
+function computeReadability(text) {
+    const words = text.split(/\s+/).filter(Boolean);
+    if (words.length < 20) {
+        return {
+            skippedNonLatin: false,
+            fleschReadingEase: null,
+            avgWordsPerSentence: null,
+            label: "Not enough visible prose text to assess readability.",
+        };
+    }
+    const letters = text.match(/\p{L}/gu) || [];
+    const latinLetters = text.match(/[A-Za-z]/g) || [];
+    if (letters.length > 0 && latinLetters.length / letters.length < 0.5) {
+        return {
+            skippedNonLatin: true,
+            fleschReadingEase: null,
+            avgWordsPerSentence: null,
+            label: "Non-Latin script detected — English Flesch-Kincaid readability skipped.",
+        };
+    }
+    const punctuatedSentences = text
+        .split(/[.!?؟。？！]+/u)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+    const hasSentenceEnders = /[.!?؟。？！]/u.test(text);
+    const sentenceCount = hasSentenceEnders
+        ? Math.max(1, punctuatedSentences.length)
+        : Math.max(1, Math.round(words.length / 18));
+    const countSyllables = (word) => {
+        const clean = word.toLowerCase().replace(/[^a-z]/g, "");
+        if (clean.length <= 3)
+            return 1;
+        const stripped = clean.replace(/(?:[^laeiouy]es|ed|[^laeiouy]e)$/, "").replace(/^y/, "");
+        const groups = stripped.match(/[aeiouy]{1,2}/g);
+        return Math.max(1, groups ? groups.length : 1);
+    };
+    const totalSyllables = words.reduce((sum, w) => sum + countSyllables(w), 0);
+    const avgWordsPerSentence = words.length / sentenceCount;
+    const avgSyllablesPerWord = totalSyllables / words.length;
+    const rawFlesch = 206.835 - 1.015 * avgWordsPerSentence - 84.6 * avgSyllablesPerWord;
+    const fleschReadingEase = Math.max(0, Math.min(100, Math.round(rawFlesch * 10) / 10));
+    let label = `Flesch Reading Ease ${fleschReadingEase} (avg ${avgWordsPerSentence.toFixed(1)} words/sentence).`;
+    if (!hasSentenceEnders) {
+        label += " (Estimated sentence boundaries — limited punctuation in visible text.)";
+    }
+    return { skippedNonLatin: false, fleschReadingEase, avgWordsPerSentence: Math.round(avgWordsPerSentence * 10) / 10, label };
+}
+function analyzeSecurityHeaders(headers, finalUrl, html, siteContext, corsProbe) {
+    const findings = [];
+    const fail = (label, detail) => findings.push({ status: "fail", label, detail });
+    const warn = (label, detail) => findings.push({ status: "warning", label, detail });
+    const pass = (label, detail) => findings.push({ status: "pass", label, detail });
+    const isHttps = finalUrl.startsWith("https://");
+    // 1. HSTS
+    const hstsRaw = headers["strict-transport-security"] || "";
+    let hasHsts = false;
+    let hstsMaxAge = null;
+    if (!isHttps) {
+        warn("HSTS not applicable over plain HTTP", "The site is served over HTTP without upgrading to HTTPS. Enable HTTPS first, then add Strict-Transport-Security.");
+    }
+    else if (!hstsRaw) {
+        fail("Missing Strict-Transport-Security (HSTS) header", "HTTPS is enabled, but the server does not send an HSTS header. Browsers won't enforce HTTPS on future visits (downgrade/SSL-stripping risk).");
+    }
+    else {
+        const maxAgeMatch = hstsRaw.match(/(?:^|;)\s*max-age\s*=\s*(?:"(\d+)"|(\d+))/i);
+        if (!maxAgeMatch) {
+            fail("Invalid HSTS header (missing max-age)", `Strict-Transport-Security header ("${hstsRaw}") is missing a valid max-age directive.`);
+        }
+        else {
+            hstsMaxAge = Number(maxAgeMatch[1] ?? maxAgeMatch[2]);
+            if (hstsMaxAge <= 0) {
+                fail("HSTS disabled (max-age=0)", "Strict-Transport-Security sets max-age=0, which explicitly disables HSTS protection.");
+            }
+            else {
+                hasHsts = true;
+                const hasSub = /\bincludeSubDomains\b/i.test(hstsRaw);
+                const hasPreload = /\bpreload\b/i.test(hstsRaw);
+                pass("HSTS enabled", `Strict-Transport-Security active (max-age=${hstsMaxAge}${hasSub ? ", includeSubDomains" : ""}${hasPreload ? ", preload" : ""}).`);
+            }
+        }
+    }
+    // 2. CSP
+    const cspRaw = (headers["content-security-policy"] || headers["content-security-policy-report-only"] || "").trim();
+    const cspEnforced = (headers["content-security-policy"] || "").trim();
+    let hasCsp = false;
+    let cspStrict = false;
+    let cspHasFrameAncestors = false;
+    if (!cspRaw) {
+        warn("Missing Content-Security-Policy (CSP) header", "No Content-Security-Policy header was returned. A strong CSP mitigates XSS and data-injection attacks.");
+    }
+    else if (cspEnforced === "" && "content-security-policy" in headers) {
+        fail("Empty Content-Security-Policy header", "A Content-Security-Policy header was sent with an empty value, providing zero protection.");
+    }
+    else {
+        const cspLower = cspRaw.toLowerCase();
+        const directives = new Map();
+        for (const part of cspLower.split(";")) {
+            const trimmed = part.trim();
+            if (!trimmed)
+                continue;
+            const [name, ...rest] = trimmed.split(/\s+/);
+            directives.set(name, rest.join(" "));
+        }
+        hasCsp = true;
+        cspHasFrameAncestors = directives.has("frame-ancestors");
+        const defaultSrc = directives.get("default-src") || "";
+        const scriptSrc = `${directives.get("script-src") || ""} ${directives.get("script-src-elem") || ""} ${directives.get("script-src-attr") || ""}`.trim();
+        const effectiveScript = scriptSrc || defaultSrc;
+        const hasNonceOrHashOrStrictDynamic = /'nonce-[^']+'/.test(effectiveScript) ||
+            /'sha(?:256|384|512)-[^']+'/.test(effectiveScript) ||
+            /'strict-dynamic'/.test(effectiveScript);
+        const hasUnsafeInlineScript = /'unsafe-inline'/.test(effectiveScript);
+        const hasUnsafeEval = /'unsafe-eval'/.test(effectiveScript);
+        const hasScriptWildcard = /(?:^|\s)\*(?:\s|$)/.test(effectiveScript) ||
+            /(?:^|\s)data:(?:\s|$)/.test(effectiveScript) ||
+            /(?:^|\s)http:(?:\s|$)/.test(effectiveScript);
+        const baseUri = directives.get("base-uri") || "";
+        const hasBaseUriWildcard = /(?:^|\s)\*(?:\s|$)/.test(baseUri);
+        const frameAncestors = directives.get("frame-ancestors") || "";
+        const hasFrameAncestorsWildcard = /(?:^|\s)\*(?:\s|$)/.test(frameAncestors);
+        const cspIssues = [];
+        if (!cspEnforced)
+            cspIssues.push("CSP is Report-Only (not enforced)");
+        if (hasUnsafeInlineScript && !hasNonceOrHashOrStrictDynamic) {
+            cspIssues.push("allows 'unsafe-inline' without a nonce, hash, or 'strict-dynamic'");
+        }
+        if (hasUnsafeEval)
+            cspIssues.push("allows 'unsafe-eval'");
+        if (hasScriptWildcard)
+            cspIssues.push("allows wildcard (*), data:, or http: in script-src");
+        if (hasBaseUriWildcard)
+            cspIssues.push("sets base-uri *");
+        if (hasFrameAncestorsWildcard)
+            cspIssues.push("sets frame-ancestors *");
+        if (cspIssues.length > 0) {
+            if (hasScriptWildcard || hasBaseUriWildcard || hasFrameAncestorsWildcard) {
+                fail("Weak Content-Security-Policy", `CSP contains permissive directive(s): ${cspIssues.join("; ")}.`);
+            }
+            else {
+                warn("Content-Security-Policy could be tighter", `CSP ${cspIssues.join("; ")}.`);
+            }
+        }
+        else {
+            cspStrict = !!cspEnforced;
+            pass("Content-Security-Policy configured", hasNonceOrHashOrStrictDynamic
+                ? "Enforced CSP with nonce/hash/'strict-dynamic' script protection."
+                : "Enforced Content-Security-Policy header present without unsafe script directives.");
+        }
+    }
+    // 3. X-Frame-Options
+    const xfoRaw = (headers["x-frame-options"] || "").trim();
+    const xfoUpper = xfoRaw.toUpperCase();
+    let hasXFrameOptions = false;
+    let xFrameOptionsValid = false;
+    if (xfoRaw) {
+        hasXFrameOptions = true;
+        if (xfoUpper === "DENY" || xfoUpper === "SAMEORIGIN") {
+            xFrameOptionsValid = true;
+            pass("X-Frame-Options set", `X-Frame-Options: ${xfoUpper} protects against clickjacking.`);
+        }
+        else if (xfoUpper === "ALLOWALL" || xfoUpper.startsWith("ALLOW-FROM")) {
+            xFrameOptionsValid = false;
+            fail(`Unsafe or invalid X-Frame-Options: ${xfoRaw}`, xfoUpper === "ALLOWALL"
+                ? "X-Frame-Options: ALLOWALL explicitly permits framing from any origin."
+                : "X-Frame-Options: ALLOW-FROM is deprecated and ignored by modern browsers — use CSP frame-ancestors instead.");
+        }
+        else {
+            xFrameOptionsValid = false;
+            fail(`Invalid X-Frame-Options value: ${xfoRaw}`, "Valid X-Frame-Options values are DENY or SAMEORIGIN.");
+        }
+    }
+    else if (cspHasFrameAncestors && !/\*/.test((headers["content-security-policy"] || "").match(/frame-ancestors\s+([^;]+)/i)?.[1] || "")) {
+        pass("Clickjacking protection via CSP frame-ancestors", "CSP frame-ancestors is set (modern superseding replacement for X-Frame-Options).");
+    }
+    else {
+        warn("Missing X-Frame-Options header", "Neither X-Frame-Options nor a restrictive CSP frame-ancestors directive is set (clickjacking risk).");
+    }
+    // 4. X-Content-Type-Options
+    const xctoRaw = (headers["x-content-type-options"] || "").trim();
+    let hasNosniff = false;
+    let nosniffValid = false;
+    if (!xctoRaw) {
+        warn("Missing X-Content-Type-Options: nosniff", "Without nosniff, browsers may MIME-sniff responses and execute untrusted content as scripts.");
+    }
+    else {
+        const tokens = xctoRaw
+            .split(",")
+            .map((t) => t.trim().toLowerCase())
+            .filter(Boolean);
+        if (tokens.length === 1 && tokens[0] === "nosniff") {
+            hasNosniff = true;
+            nosniffValid = true;
+            pass("X-Content-Type-Options: nosniff set", "MIME-type sniffing is disabled.");
+        }
+        else if (tokens.includes("nosniff")) {
+            hasNosniff = true;
+            nosniffValid = false;
+            warn("Malformed X-Content-Type-Options header", `X-Content-Type-Options is "${xctoRaw}" — spec requires exactly "nosniff".`);
+        }
+        else {
+            fail("Invalid X-Content-Type-Options header", `X-Content-Type-Options is "${xctoRaw}" — must be "nosniff".`);
+        }
+    }
+    // 5. Referrer-Policy
+    const rpRaw = (headers["referrer-policy"] || "").trim();
+    const VALID_REFERRER_POLICIES = new Set([
+        "no-referrer",
+        "no-referrer-when-downgrade",
+        "origin",
+        "origin-when-cross-origin",
+        "same-origin",
+        "strict-origin",
+        "strict-origin-when-cross-origin",
+    ]);
+    let referrerPolicyValid = false;
+    if (!rpRaw) {
+        pass("Default Referrer-Policy active", "No custom Referrer-Policy header set; modern browsers default to strict-origin-when-cross-origin.");
+    }
+    else {
+        const tokens = rpRaw
+            .split(",")
+            .map((t) => t.trim().toLowerCase())
+            .filter(Boolean);
+        const validTokens = tokens.filter((t) => VALID_REFERRER_POLICIES.has(t));
+        const effective = validTokens[validTokens.length - 1] || "";
+        if (effective === "unsafe-url") {
+            referrerPolicyValid = false;
+            warn("Permissive Referrer-Policy: unsafe-url", "Referrer-Policy: unsafe-url leaks full URLs and query strings to third parties over HTTP and HTTPS.");
+        }
+        else if (validTokens.length > 0 && validTokens.length === tokens.length) {
+            referrerPolicyValid = true;
+            pass("Referrer-Policy configured", `Valid Referrer-Policy header ("${rpRaw}").`);
+        }
+        else {
+            referrerPolicyValid = false;
+            warn("Invalid Referrer-Policy header", `Referrer-Policy header "${rpRaw}" contains unrecognized token(s).`);
+        }
+    }
+    // 6. COOP
+    const coopRaw = (headers["cross-origin-opener-policy"] || "").trim().toLowerCase();
+    let coopEffective = false;
+    if (!coopRaw) {
+        pass("COOP not set (optional)", "Cross-Origin-Opener-Policy is optional; setting same-origin provides cross-origin window isolation.");
+    }
+    else if (coopRaw === "unsafe-none") {
+        coopEffective = false;
+        warn("COOP set to unsafe-none", "Cross-Origin-Opener-Policy: unsafe-none explicitly disables cross-origin opener isolation.");
+    }
+    else if (coopRaw === "same-origin" || coopRaw === "same-origin-allow-popups") {
+        coopEffective = true;
+        pass("COOP configured", `Cross-Origin-Opener-Policy: ${coopRaw}.`);
+    }
+    else {
+        warn("Invalid Cross-Origin-Opener-Policy", `Unrecognized COOP value "${coopRaw}".`);
+    }
+    // 7. Permissions-Policy
+    const ppRaw = (headers["permissions-policy"] || "").trim();
+    const permissionsPolicyUnsafeWildcards = [];
+    if (ppRaw) {
+        const sensitiveFeatures = new Set([
+            "geolocation",
+            "camera",
+            "microphone",
+            "payment",
+            "usb",
+            "serial",
+            "bluetooth",
+            "midi",
+            "display-capture",
+        ]);
+        for (const part of ppRaw.split(",")) {
+            const m = part.trim().match(/^([a-z0-9_-]+)\s*=\s*(.+)$/i);
+            if (!m)
+                continue;
+            const feature = m[1].toLowerCase();
+            const allowlist = m[2].trim();
+            if (sensitiveFeatures.has(feature) && (allowlist === "*" || /\(\s*\*\s*\)/.test(allowlist))) {
+                permissionsPolicyUnsafeWildcards.push(feature);
+            }
+        }
+        if (permissionsPolicyUnsafeWildcards.length > 0) {
+            fail("Overly permissive Permissions-Policy wildcard", `Permissions-Policy allows unrestricted cross-origin access to sensitive feature(s): ${permissionsPolicyUnsafeWildcards.join(", ")}.`);
+        }
+        else {
+            pass("Permissions-Policy configured", "Permissions-Policy header restricts browser feature access.");
+        }
+    }
+    // 8. Server / X-Powered-By disclosure
+    const serverRaw = (headers["server"] || "").trim();
+    const poweredByRaw = (headers["x-powered-by"] || "").trim();
+    const aspNetVer = (headers["x-aspnet-version"] || headers["x-aspnetmvc-version"] || "").trim();
+    const versionRe = /\d+\.\d+/;
+    let serverVersionDisclosed = null;
+    if (serverRaw && versionRe.test(serverRaw)) {
+        serverVersionDisclosed = serverRaw;
+    }
+    let poweredByVersionDisclosed = null;
+    if (poweredByRaw && (versionRe.test(poweredByRaw) || /^asp\.net\b/i.test(poweredByRaw))) {
+        poweredByVersionDisclosed = poweredByRaw;
+    }
+    else if (aspNetVer) {
+        poweredByVersionDisclosed = `X-AspNet-Version: ${aspNetVer}`;
+    }
+    if (serverVersionDisclosed) {
+        warn("Server version disclosed", `Server header exposes software version ("${serverVersionDisclosed}"), aiding targeted exploit lookup.`);
+    }
+    if (poweredByVersionDisclosed) {
+        warn("Technology version disclosed", `Header exposes backend framework version ("${poweredByVersionDisclosed}").`);
+    }
+    if (!serverVersionDisclosed && !poweredByVersionDisclosed) {
+        pass("No software version disclosure in response headers", "Server and X-Powered-By headers do not disclose specific version numbers.");
+    }
+    // 9. CORS
+    const acao = (headers["access-control-allow-origin"] || "").trim();
+    const acac = (headers["access-control-allow-credentials"] || "").trim().toLowerCase();
+    const corsWildcardPublicHtml = acao === "*" && acac !== "true";
+    if (corsProbe?.reflectWithCredentials || corsProbe?.staticWildcardWithCredentials) {
+        fail("Critical CORS misconfiguration: arbitrary origin allowed with credentials", "The server allows arbitrary cross-origin requests with Access-Control-Allow-Credentials: true, enabling authenticated data theft.");
+    }
+    else if (corsProbe?.nullOriginWithCredentials) {
+        fail("CORS allows null origin with credentials", "The server returns Access-Control-Allow-Origin: null with Access-Control-Allow-Credentials: true (exploitable via sandboxed iframes).");
+    }
+    else if (corsProbe?.originReflected) {
+        warn("CORS reflects arbitrary Origin header", "An arbitrary cross-origin Origin header was reflected verbatim in Access-Control-Allow-Origin without an origin allowlist.");
+    }
+    else if (acao === "*" && acac === "true") {
+        fail("Invalid CORS config (wildcard origin with credentials)", "Access-Control-Allow-Origin: * combined with Access-Control-Allow-Credentials: true is unsafe/misconfigured.");
+    }
+    else if (corsWildcardPublicHtml) {
+        pass("CORS safe on public HTML", "Access-Control-Allow-Origin: * is present without credentials, which is normal for public web content.");
+    }
+    else {
+        pass("No permissive CORS misconfiguration detected", "Cross-origin resource sharing does not reflect untrusted origins with credentials.");
+    }
+    // 10. Cache-Control on Sensitive Pages
+    const ccRaw = (headers["cache-control"] || "").trim();
+    const ccLower = ccRaw.toLowerCase();
+    const knownDirectives = [
+        "public",
+        "private",
+        "no-store",
+        "no-cache",
+        "must-revalidate",
+        "immutable",
+        "stale-while-revalidate",
+        "stale-if-error",
+    ];
+    const cachingDirectives = [];
+    for (const d of knownDirectives) {
+        if (new RegExp(`(?:^|,\\s*)${d}(?:\\s|,|$)`, "i").test(ccLower))
+            cachingDirectives.push(d);
+    }
+    if (/(?:^|,\s*)s-maxage\s*=/i.test(ccLower))
+        cachingDirectives.push("s-maxage");
+    else if (/(?:^|,\s*)max-age\s*=/i.test(ccLower))
+        cachingDirectives.push("max-age");
+    const doc = (0, html_parse_1.parseHtmlDocument)(html, finalUrl);
+    const bodyTextSample = doc.visibleBodyLower.slice(0, 4000);
+    const isAuthenticatedPrivatePage = /\b(?:sign out|log out|my account|billing details|api keys|dashboard|welcome back|account settings|payment method)\b/.test(bodyTextSample) &&
+        !!siteContext?.isWebApp &&
+        !siteContext?.isLoginPage;
+    const hasPublicCaching = /(?:^|,\s*)public\b/i.test(ccLower) || /(?:^|,\s*)s-maxage\s*=\s*[1-9]/i.test(ccLower);
+    const hasNoStoreOrPrivate = /(?:^|,\s*)(?:no-store|private)\b/i.test(ccLower);
+    let cacheControlPublicOnSensitivePage = false;
+    if (hasPublicCaching && !hasNoStoreOrPrivate && isAuthenticatedPrivatePage) {
+        cacheControlPublicOnSensitivePage = true;
+        fail("Sensitive authenticated page allows public caching", `Cache-Control "${ccRaw}" permits shared/public caching on an authenticated account/dashboard page. Use private, no-store.`);
+    }
+    else {
+        pass("Cache-Control appropriate for page visibility", ccRaw ? `Cache-Control: ${ccRaw}.` : "No unsafe public caching on authenticated content detected.");
+    }
+    let score = 10;
+    for (const f of findings) {
+        if (f.status === "fail")
+            score -= 2.5;
+        else if (f.status === "warn" || f.status === "warning")
+            score -= 1.0;
+    }
+    score = Math.max(0, Math.min(10, Math.round(score * 10) / 10));
+    return {
+        findings,
+        score,
+        metrics: {
+            hasHsts,
+            hstsMaxAge,
+            hasCsp,
+            cspStrict,
+            cspHasFrameAncestors,
+            hasXFrameOptions,
+            xFrameOptionsValid,
+            hasNosniff,
+            nosniffValid,
+            referrerPolicy: rpRaw || null,
+            referrerPolicyValid,
+            coopEffective,
+            permissionsPolicyUnsafeWildcards,
+            serverVersionDisclosed,
+            poweredByVersionDisclosed,
+            corsWildcardPublicHtml,
+            cacheControlPublicOnSensitivePage,
+            cachingDirectives,
         },
     };
 }
-/* ────────────────────────────────────────────────────────────────
-   Scoring — every point is traceable to a specific real signal.
-   ──────────────────────────────────────────────────────────────── */
-function scoreFromSignals(s) {
-    // Messaging & Copy Clarity
-    let messaging = 3;
-    // Messaging & Clarity — base lowered from what it briefly was
-    // (rewarding "did nothing wrong" too generously); every category below
-    // now starts closer to "must earn it", not "assumed competent until
-    // proven otherwise." See the STRICT SCORING note above buildAuditModules
-    // for the parallel, module-level version of this same tightening.
-    if (s.title.length >= 15 && s.title.length <= 65)
-        messaging += 1.5;
-    else if (s.title.length > 0)
-        messaging += 0.4;
-    else
-        messaging -= 1.5;
-    if (s.h1Text.length >= 15 && s.h1Text.length <= 90)
-        messaging += 1.2;
-    else if (s.h1Text)
-        messaging += 0.3;
-    if (s.wordCount >= 150 && s.wordCount <= 1400)
-        messaging += 1.3;
-    else if (s.wordCount > 0)
-        messaging += 0.3;
-    if (s.metaDescription.length >= 50 && s.metaDescription.length <= 160)
-        messaging += 1;
-    if (s.duplicateTitleAndH1)
-        messaging -= 0.6;
-    messaging = clamp(messaging);
-    // UI/UX & Visual Hierarchy
-    let uiux = 3.2;
-    if (s.h1Count === 1)
-        uiux += 1.3;
-    else if (s.h1Count === 0)
-        uiux -= 2.5;
-    else
-        uiux -= 1.4;
-    if (s.headingOrderValid)
-        uiux += 0.7;
-    if (s.hasViewport)
-        uiux += 1;
-    else
-        uiux -= 2.8; // no responsive viewport is a hard usability failure, not a minor ding
-    if (s.hasViewport && s.viewportHasInitialScale)
-        uiux += 0.4;
-    const altRatio = s.imgTotal > 0 ? 1 - s.imgMissingAlt / s.imgTotal : 1;
-    uiux += altRatio * 1.6;
-    if (s.ariaLandmarkCount >= 2)
-        uiux += 0.8;
-    if (s.fontFamilyCount > 4)
-        uiux -= 0.6; // too many typefaces = inconsistent hierarchy
-    uiux = clamp(uiux);
-    // Hard ceiling: no responsive viewport means most visitors (mobile
-    // traffic is the majority on the open web) get a broken layout — no
-    // amount of alt-text or heading hygiene should mask that into a
-    // passing-looking score.
-    if (!s.hasViewport)
-        uiux = Math.min(uiux, 3.5);
-    // Conversion Rate Optimization
-    let cro = 2.8;
-    if (s.ctaButtonCount >= 1)
-        cro += 1.6;
-    if (s.ctaButtonCount >= 3)
-        cro += 0.8;
-    if (s.hasAboveFoldCta)
-        cro += 1.4;
-    if (s.formCount >= 1)
-        cro += 1.2;
-    if (s.inputCount > 0 && s.inputCount <= 5)
-        cro += 0.8;
-    else if (s.inputCount > 8)
-        cro -= 0.9; // long forms hurt conversion — weighted up
-    if (s.telOrMailtoLinks > 0)
-        cro += 0.5;
-    cro = clamp(cro);
-    if (s.ctaButtonCount === 0)
-        cro = Math.min(cro, 4); // no CTA anywhere is a hard ceiling, not just a missed bonus
-    // Technical & Metadata Health
-    let seo = 2.8;
-    if (s.metaDescription)
-        seo += 1.2;
-    else
-        seo -= 1.2;
-    if (s.hasCanonical)
-        seo += 0.8;
-    if (s.isHttps)
-        seo += 1;
-    else
-        seo -= 3.2;
-    if (s.htmlLangSet)
-        seo += 0.5;
-    if (s.charsetSet)
-        seo += 0.4;
-    if (s.title)
-        seo += 0.8;
-    else
-        seo -= 1.2;
-    if (s.hasStructuredData)
-        seo += 0.9;
-    if (s.hasRobotsMeta && s.robotsBlocksIndexing)
-        seo -= 3.2; // actively blocking search engines
-    if (s.renderBlockingStylesheets > 4)
-        seo -= 0.6;
-    if (s.externalScriptCount > 12)
-        seo -= 0.5;
-    if (s.robotsTxt.fetched && !s.robotsTxt.exists)
-        seo -= 0.7;
-    if (s.robotsTxt.blocksAllCrawlers)
-        seo -= 4; // entire site disallowed for all bots
-    if (s.robotsTxt.exists && s.robotsTxt.referencesSitemap)
-        seo += 0.6;
-    if (s.sitemap.fetched && !s.sitemap.exists)
-        seo -= 0.8;
-    if (s.sitemap.exists && s.sitemap.urlCount > 0)
-        seo += 1;
-    if (s.sitemap.exists && s.sitemap.hasLastmod)
-        seo += 0.4;
-    seo = clamp(seo);
-    // Hard ceilings for the two failures where the rest of the checklist
-    // is moot — a site that's actively told every crawler to go away, or
-    // isn't served over HTTPS at all, cannot look like a healthy SEO
-    // score no matter how tidy its meta tags are.
-    if (s.robotsTxt.blocksAllCrawlers)
-        seo = Math.min(seo, 2);
-    if (!s.isHttps)
-        seo = Math.min(seo, 3);
-    // Brand Distinctiveness
-    let brand = 3.2;
-    if (s.hasFavicon)
-        brand += 1;
-    if (s.hasAppleTouchIcon)
-        brand += 0.5;
-    if (s.hasOgImage)
-        brand += 1.2;
-    if (s.hasOgTitle && s.hasOgDescription)
-        brand += 1;
-    if (s.hasTwitterCard)
-        brand += 0.6;
-    if (s.hasThemeColor)
-        brand += 0.7;
-    if (s.hasManifest)
-        brand += 0.5;
-    if (s.title &&
-        s.h1Text &&
-        s.title.toLowerCase().includes(s.h1Text.toLowerCase().split(" ")[0] || "\u0000"))
-        brand += 0.5;
-    brand = clamp(brand);
-    // Security & Performance — derived entirely from real response headers,
-    // redirect-chain behavior, and page weight measured during the live fetch.
-    let security = 3.4;
-    if (s.security.finalIsHttps)
-        security += 1;
-    else
-        security -= 4; // no HTTPS at all — the single most severe possible finding here
-    if (s.security.httpDowngradeDetected)
-        security -= 2.5; // https redirected to http mid-chain
-    if (s.security.redirectHopCount === 0)
-        security += 0.5;
-    else if (s.security.redirectHopCount >= 3)
-        security -= 1;
-    if (s.security.hasHsts)
-        security += 1;
-    if (s.security.hasCsp)
-        security += 1;
-    if (s.security.hasXFrameOptions)
-        security += 0.5;
-    if (s.security.hasXContentTypeOptions)
-        security += 0.4;
-    if (s.security.hasReferrerPolicy)
-        security += 0.3;
-    if (s.security.exposesServerHeader)
-        security -= 0.4;
-    if (s.security.exposesPoweredBy)
-        security -= 0.6; // leaks tech stack to attackers
-    if (s.security.hasCacheControl)
-        security += 0.4;
-    if (s.security.hasCompression)
-        security += 0.4;
-    if (!s.security.hasDoctype)
-        security -= 0.8; // triggers quirks-mode rendering
-    if (s.security.hasMetaRefresh)
-        security -= 0.6; // legacy/poor-practice redirect method
-    if (s.security.mixedContentCount > 0)
-        security -= Math.min(3, s.security.mixedContentCount * 0.55);
-    if (s.security.responseTimeMs > 3000)
-        security -= 1;
-    else if (s.security.responseTimeMs > 1500)
-        security -= 0.5;
-    else if (s.security.responseTimeMs < 500)
-        security += 0.5;
-    security = clamp(security);
-    // Hard ceilings, mirroring the module-level severity cap in
-    // lib/audit-modules.ts's statusFromFindings: a site with no HTTPS at
-    // all, or one where HTTPS silently downgrades to HTTP mid-redirect
-    // (visitor traffic ends up unencrypted regardless of what the initial
-    // URL promised), cannot present as anything above "critical" no matter
-    // how many of the softer header checks it otherwise passes.
-    if (!s.security.finalIsHttps)
-        security = Math.min(security, 2.5);
-    else if (s.security.httpDowngradeDetected)
-        security = Math.min(security, 3.5);
-    return [
-        { key: "messaging", label: CATEGORY_META[0].label, score: Math.round(messaging * 10) / 10 },
-        { key: "uiux", label: CATEGORY_META[1].label, score: Math.round(uiux * 10) / 10 },
-        { key: "cro", label: CATEGORY_META[2].label, score: Math.round(cro * 10) / 10 },
-        { key: "seo", label: CATEGORY_META[3].label, score: Math.round(seo * 10) / 10 },
-        { key: "brand", label: CATEGORY_META[4].label, score: Math.round(brand * 10) / 10 },
-        { key: "security", label: CATEGORY_META[5].label, score: Math.round(security * 10) / 10 },
-    ];
-}
-function stackAwareHeaderFix(s, deep) {
-    const poweredBy = (s.security.poweredByValue || "").toLowerCase();
-    const cms = deep.techStack.detectedCMS;
-    const frameworks = deep.techStack.detectedFrameworks;
-    if (cms === "WordPress" || /php/i.test(poweredBy)) {
-        return {
-            fix: "Turn off PHP's version-disclosure header (expose_php) and strip X-Powered-By at the web server, since PHP/WordPress add it independently of application code.",
-            snippet: `; php.ini\n-  expose_php = On\n+  expose_php = Off\n\n# nginx (also strip at the proxy in case the app re-adds it)\n+  proxy_hide_header X-Powered-By;`,
-        };
-    }
-    if (frameworks.includes("Next.js")) {
-        return {
-            fix: "Disable Next.js's X-Powered-By header at the framework level.",
-            snippet: `// next.config.js\n  module.exports = {\n+   poweredByHeader: false,\n  };`,
-        };
-    }
-    if (/express/i.test(poweredBy)) {
-        return {
-            fix: "Disable Express's default X-Powered-By header.",
-            snippet: `// app.js\n  const app = express();\n+ app.disable("x-powered-by");`,
-        };
-    }
-    if (/asp\.net/i.test(poweredBy)) {
-        return {
-            fix: "Remove the ASP.NET version header at the web.config level.",
-            snippet: `<!-- web.config -->\n  <system.webServer>\n+   <httpProtocol>\n+     <customHeaders>\n+       <remove name="X-Powered-By" />\n+     </customHeaders>\n+   </httpProtocol>\n  </system.webServer>`,
-        };
-    }
-    return {
-        fix: "Strip the X-Powered-By header at the reverse proxy or hosting platform layer, since the exact source framework couldn't be conclusively fingerprinted from the response.",
-        snippet: `# nginx\n+  proxy_hide_header X-Powered-By;\n\n# or Apache\n+  Header unset X-Powered-By`,
+async function probeActiveCors(targetUrl, timeoutMs = 4500, allowLocal = false) {
+    const untrustedOrigin = "https://evil-audityxe-probe.invalid";
+    const result = {
+        originReflected: false,
+        reflectWithCredentials: false,
+        nullOriginWithCredentials: false,
+        staticWildcardWithCredentials: false,
     };
-}
-function buildIntelligentCsp(deep) {
-    const c = deep.cspOrigins;
-    const directive = (name, origins) => origins.length ? `${name} 'self' ${origins.join(" ")};` : `${name} 'self';`;
-    const lines = [
-        directive("default-src", []),
-        directive("script-src", c.scriptOrigins),
-        directive("style-src", [...c.styleOrigins, "'unsafe-inline'"]),
-        directive("img-src", [...c.imageOrigins, "data:"]),
-        directive("font-src", c.fontOrigins),
-        c.frameOrigins.length ? directive("frame-src", c.frameOrigins) : null,
-        directive("connect-src", c.connectOrigins),
-        "object-src 'none';",
-        "base-uri 'self';",
-    ].filter(Boolean);
-    const originCount = c.scriptOrigins.length + c.styleOrigins.length + c.imageOrigins.length + c.frameOrigins.length;
-    const fix = originCount
-        ? `Add a Content-Security-Policy built from the ${originCount} distinct third-party origin(s) this page actually loads scripts, styles, images, and frames from \u2014 not a blanket wildcard.`
-        : "Add a Content-Security-Policy header. No cross-origin script/style/image/frame sources were detected in the static HTML, so this starts locked to 'self'; widen only for origins you confirm the page needs (including any added by client-side JS).";
-    return {
-        fix,
-        snippet: `# response header\n+  Content-Security-Policy: ${lines.join(" ")}`,
-    };
-}
-/* ────────────────────────────────────────────────────────────────
-   Fix generation — one candidate per real problem actually found.
-   ──────────────────────────────────────────────────────────────── */
-function buildFixes(s, categories, deep) {
-    const candidates = [];
-    if (!s.title || s.title.length < 15 || s.title.length > 65) {
-        candidates.push({
-            id: "title",
-            category: "Messaging & Copy Clarity",
-            target: "<title> tag",
-            problem: s.title
-                ? `The <title> tag is ${s.title.length} characters, outside the ideal 15\u201365 range for clarity and SEO.`
-                : "There is no <title> tag on the page.",
-            evidence: s.title
-                ? `Fetched the page HTML and found: <title>${s.title.length > 80 ? s.title.slice(0, 80) + "\u2026" : s.title}</title> (${s.title.length} characters).`
-                : "Searched the fetched HTML for a <title> tag inside <head> \u2014 none was found.",
-            fix: "Write a specific, benefit-led title between 15 and 65 characters.",
-            snippet: `<title>\n-  ${s.title || "(missing)"}\n+  Your Product \u2014 the outcome your customer actually wants\n</title>`,
-            language: "diff",
-        });
-    }
-    if (!s.metaDescription) {
-        candidates.push({
-            id: "meta-desc",
-            category: "Technical & Metadata Health",
-            target: "<head> meta description",
-            problem: "No meta description tag was found, which weakens click-through from search results.",
-            evidence: 'Searched the fetched HTML for <meta name="description" content="..."> \u2014 no matching tag was found in <head>.',
-            fix: "Add a unique, benefit-led meta description under 160 characters.",
-            snippet: `<head>\n-  <!-- no meta description -->\n+  <meta name="description" content="A clear, specific summary of what this page offers." />\n</head>`,
-            language: "diff",
-        });
-    }
-    if (s.h1Count !== 1) {
-        candidates.push({
-            id: "h1",
-            category: "UI/UX & Visual Hierarchy",
-            target: "<h1> heading",
-            problem: s.h1Count === 0
-                ? "The page has no <h1>, leaving no clear primary heading for visitors or screen readers."
-                : `The page has ${s.h1Count} <h1> tags, diluting the visual and semantic hierarchy.`,
-            evidence: `Counted every <h1> element in the fetched HTML: found ${s.h1Count} (expected exactly 1).`,
-            fix: "Use exactly one <h1> per page that states the primary value proposition.",
-            snippet: `<body>\n-  <!-- ${s.h1Count} <h1> tags -->\n+  <h1>One clear statement of what this page is for</h1>\n</body>`,
-            language: "diff",
-        });
-    }
-    if (!s.headingOrderValid) {
-        candidates.push({
-            id: "heading-order",
-            category: "UI/UX & Visual Hierarchy",
-            target: "Heading level order",
-            problem: "Heading levels skip a step (e.g. an <h3> appears before any <h2>), breaking the document outline.",
-            evidence: "Walked every h1\u2013h6 tag in document order and found a level that jumps more than one step deeper than the previous heading.",
-            fix: "Nest headings sequentially — never skip from <h1> straight to <h3> or deeper.",
-            snippet: `<h1>Page title</h1>\n-  <h3>Subsection</h3>\n+  <h2>Section</h2>\n+  <h3>Subsection</h3>`,
-            language: "diff",
-        });
-    }
-    if (s.imgTotal > 0 && s.imgMissingAlt > 0) {
-        candidates.push({
-            id: "alt",
-            category: "UI/UX & Visual Hierarchy",
-            target: "<img> alt attributes",
-            problem: `${s.imgMissingAlt} of ${s.imgTotal} images are missing descriptive alt text.`,
-            evidence: `Inspected all ${s.imgTotal} <img> tags in the fetched HTML: ${s.imgMissingAlt} have no alt attribute or an empty alt="".`,
-            fix: 'Add descriptive alt text to every content image; use alt="" only for purely decorative images.',
-            snippet: `<img src="/example.png" \n-  alt="" \n+  alt="Describe what this image actually shows" \n/>`,
-            language: "diff",
-        });
-    }
-    if (!s.hasViewport) {
-        candidates.push({
-            id: "viewport",
-            category: "UI/UX & Visual Hierarchy",
-            target: "<head> viewport meta",
-            problem: "No responsive viewport meta tag was found, which likely breaks the mobile layout.",
-            evidence: 'Searched the fetched HTML for <meta name="viewport" ...> \u2014 no matching tag was found.',
-            fix: "Add the standard responsive viewport meta tag.",
-            snippet: `<head>\n+  <meta name="viewport" content="width=device-width, initial-scale=1" />\n</head>`,
-            language: "diff",
-        });
-    }
-    if (!s.hasAboveFoldCta) {
-        candidates.push({
-            id: "cta",
-            category: "Conversion Rate Optimization",
-            target: "Above-the-fold call-to-action",
-            problem: "No clear call-to-action was detected in the first screen of content.",
-            evidence: "Scanned the first ~20% of the page's body markup for <button> elements, common CTA class names, and action-verb link text (\"get started\", \"sign up\", etc.) \u2014 none were found in that region.",
-            fix: "Add one clear, high-contrast primary action above the fold (e.g. \"Get started\").",
-            snippet: `<section class="hero">\n+  <button class="btn-primary">Get started free</button>\n</section>`,
-            language: "diff",
-        });
-    }
-    if (s.formCount > 0 && s.inputCount > 8) {
-        candidates.push({
-            id: "long-form",
-            category: "Conversion Rate Optimization",
-            target: `Form with ${s.inputCount} fields`,
-            problem: `A form on this page has ${s.inputCount} input fields, which is likely to suppress completion rate.`,
-            evidence: `Counted <input> elements (excluding hidden/submit/button) inside <form> tags: ${s.inputCount} total across ${s.formCount} form(s).`,
-            fix: "Cut the first-step form to 3\u20135 essential fields; collect the rest after signup.",
-            snippet: `<form>\n-  <!-- ${s.inputCount} input fields on one screen -->\n+  <input name="email" required />\n+  <!-- move remaining fields to a second step -->\n</form>`,
-            language: "diff",
-        });
-    }
-    if (!s.hasOgImage || !s.hasOgTitle) {
-        candidates.push({
-            id: "og",
-            category: "Brand Distinctiveness",
-            target: "Open Graph meta tags",
-            problem: "Open Graph tags are incomplete, so shared links on social platforms won't render a rich preview.",
-            evidence: `Checked <head> for og:title and og:image meta tags: ${!s.hasOgTitle ? "og:title is missing" : "og:title is present"}; ${!s.hasOgImage ? "og:image is missing" : "og:image is present"}.`,
-            fix: "Add og:title and og:image so shared links render a branded preview card.",
-            snippet: `<head>\n+  <meta property="og:title" content="Your page's actual title" />\n+  <meta property="og:image" content="/social-preview.png" />\n</head>`,
-            language: "diff",
-        });
-    }
-    if (!s.isHttps) {
-        candidates.push({
-            id: "https",
-            category: "Technical & Metadata Health",
-            target: "Transport security",
-            problem: "The page is not served over HTTPS, which browsers flag as not secure.",
-            evidence: "The final response URL after following redirects begins with http:// rather than https://.",
-            fix: "Serve the site over HTTPS with a valid TLS certificate and redirect all HTTP traffic.",
-            snippet: `# nginx\n-  listen 80;\n+  listen 443 ssl;\n+  return 301 https://$host$request_uri;`,
-            language: "diff",
-        });
-    }
-    if (s.hasRobotsMeta && s.robotsBlocksIndexing) {
-        candidates.push({
-            id: "noindex",
-            category: "Technical & Metadata Health",
-            target: '<meta name="robots">',
-            problem: "A robots meta tag is actively telling search engines not to index this page.",
-            evidence: 'Found <meta name="robots" content="\u2026"> in <head> with a value containing "noindex".',
-            fix: "Remove the noindex directive unless this page is intentionally private.",
-            snippet: `<head>\n-  <meta name="robots" content="noindex, nofollow" />\n+  <!-- remove, or set to "index, follow" if this page should rank -->\n</head>`,
-            language: "diff",
-        });
-    }
-    if (!s.hasStructuredData) {
-        candidates.push({
-            id: "jsonld",
-            category: "Technical & Metadata Health",
-            target: "Structured data (JSON-LD)",
-            problem: "No structured data was found, so search engines can't render rich results for this page.",
-            evidence: 'Searched the fetched HTML for <script type="application/ld+json"> blocks \u2014 zero were found.',
-            fix: "Add a JSON-LD script describing the page's Organization or Product schema.",
-            snippet: `<head>\n+  <script type="application/ld+json">\n+  { "@context": "https://schema.org", "@type": "Organization", "name": "Your Company" }\n+  </script>\n</head>`,
-            language: "diff",
-        });
-    }
-    if (s.robotsTxt.blocksAllCrawlers) {
-        candidates.push({
-            id: "robots-block-all",
-            category: "Technical & Metadata Health",
-            target: "/robots.txt",
-            problem: "robots.txt disallows all crawlers from the entire site (\"Disallow: /\" under User-agent: *).",
-            evidence: "Fetched /robots.txt directly and found a \"User-agent: *\" block containing \"Disallow: /\", which blocks every crawler from every page.",
-            fix: "Remove the blanket Disallow rule unless the whole site is intentionally meant to be unindexed.",
-            snippet: `# robots.txt\n-  User-agent: *\n-  Disallow: /\n+  User-agent: *\n+  Allow: /`,
-            language: "diff",
-        });
-    }
-    else if (s.robotsTxt.fetched && !s.robotsTxt.exists) {
-        candidates.push({
-            id: "robots-missing",
-            category: "Technical & Metadata Health",
-            target: "/robots.txt",
-            problem: "No robots.txt file was found at the site root.",
-            evidence: "Sent a live GET request to /robots.txt on this domain \u2014 it did not return a successful (2xx) response.",
-            fix: "Add a robots.txt at the domain root that allows crawling and references your sitemap.",
-            snippet: `# /robots.txt\n+  User-agent: *\n+  Allow: /\n+  Sitemap: https://yourdomain.com/sitemap.xml`,
-            language: "diff",
-        });
-    }
-    if (s.sitemap.fetched && !s.sitemap.exists) {
-        candidates.push({
-            id: "sitemap-missing",
-            category: "Technical & Metadata Health",
-            target: "/sitemap.xml",
-            problem: "No valid XML sitemap was found at /sitemap.xml or the location referenced in robots.txt.",
-            evidence: "Sent a live GET request to /sitemap.xml (or the URL declared in robots.txt's Sitemap: line, if present) \u2014 the response was missing, non-2xx, or not parseable as sitemap XML.",
-            fix: "Generate an XML sitemap listing your indexable pages and reference it from robots.txt.",
-            snippet: `<!-- /sitemap.xml -->\n+  <?xml version="1.0" encoding="UTF-8"?>\n+  <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n+    <url><loc>https://yourdomain.com/</loc></url>\n+  </urlset>`,
-            language: "diff",
-        });
-    }
-    else if (s.robotsTxt.exists && !s.robotsTxt.referencesSitemap && s.sitemap.exists) {
-        candidates.push({
-            id: "sitemap-not-referenced",
-            category: "Technical & Metadata Health",
-            target: "/robots.txt",
-            problem: "A sitemap exists but robots.txt doesn't reference it, so crawlers may not discover it as quickly.",
-            evidence: `Fetched /sitemap.xml successfully (${s.sitemap.urlCount} entries) but found no "Sitemap:" line inside /robots.txt.`,
-            fix: "Add a Sitemap: line to robots.txt pointing at your sitemap.xml.",
-            snippet: `# robots.txt\n+  Sitemap: https://yourdomain.com/sitemap.xml`,
-            language: "diff",
-        });
-    }
-    if (s.security.httpDowngradeDetected) {
-        candidates.push({
-            id: "https-downgrade",
-            category: "Security & Performance",
-            target: "Redirect chain",
-            problem: "The redirect chain downgrades from HTTPS to HTTP at some point, exposing traffic in transit.",
-            evidence: "Manually followed every redirect hop for this URL and found one https:// URL that redirected to an http:// (not https://) location.",
-            fix: "Ensure every redirect in the chain stays on HTTPS — never redirect an https:// URL to an http:// one.",
-            snippet: `# nginx\n-  return 301 http://$host$request_uri;\n+  return 301 https://$host$request_uri;`,
-            language: "diff",
-        });
-    }
-    else if (!s.security.finalIsHttps) {
-        candidates.push({
-            id: "not-https",
-            category: "Security & Performance",
-            target: "Transport security",
-            problem: "The final response is served over HTTP, not HTTPS.",
-            evidence: "The final URL reached after following all redirects begins with http://.",
-            fix: "Serve the site over HTTPS with a valid TLS certificate and redirect all HTTP traffic to HTTPS.",
-            snippet: `# nginx\n-  listen 80;\n+  listen 443 ssl;\n+  return 301 https://$host$request_uri;`,
-            language: "diff",
-        });
-    }
-    if (!s.security.hasHsts && s.security.finalIsHttps) {
-        candidates.push({
-            id: "hsts",
-            category: "Security & Performance",
-            target: "Strict-Transport-Security header",
-            problem: "No Strict-Transport-Security header was found, so browsers won't force HTTPS on repeat visits.",
-            evidence: "Inspected the live HTTP response headers for this page \u2014 no Strict-Transport-Security header was present.",
-            fix: "Add a Strict-Transport-Security header with a long max-age.",
-            snippet: `# response header\n+  Strict-Transport-Security: max-age=63072000; includeSubDomains; preload`,
-            language: "diff",
-        });
-    }
-    if (!s.security.hasCsp) {
-        const csp = buildIntelligentCsp(deep);
-        candidates.push({
-            id: "csp",
-            category: "Security & Performance",
-            target: "Content-Security-Policy header",
-            problem: "No Content-Security-Policy header was found, leaving the site with no defense against injected scripts.",
-            evidence: "Inspected the live HTTP response headers for this page \u2014 no Content-Security-Policy header was present.",
-            fix: csp.fix,
-            snippet: csp.snippet,
-            language: "diff",
-        });
-    }
-    if (s.security.exposesPoweredBy) {
-        const stackFix = stackAwareHeaderFix(s, deep);
-        candidates.push({
-            id: "x-powered-by",
-            category: "Security & Performance",
-            target: "X-Powered-By header",
-            problem: "The X-Powered-By header reveals the underlying framework/technology to anyone inspecting responses.",
-            evidence: s.security.poweredByValue
-                ? `Inspected the live HTTP response headers for this page \u2014 X-Powered-By: ${s.security.poweredByValue}.`
-                : "Inspected the live HTTP response headers for this page \u2014 an X-Powered-By header was present and non-empty.",
-            fix: stackFix.fix,
-            snippet: stackFix.snippet,
-            language: "diff",
-        });
-    }
-    if (s.security.mixedContentCount > 0) {
-        candidates.push({
-            id: "mixed-content",
-            category: "Security & Performance",
-            target: `${s.security.mixedContentCount} http:// resource reference${s.security.mixedContentCount === 1 ? "" : "s"}`,
-            problem: `${s.security.mixedContentCount} resource${s.security.mixedContentCount === 1 ? " is" : "s are"} loaded over plain HTTP on an HTTPS page, which browsers will block or flag as insecure.`,
-            evidence: `Scanned all src/href attributes in the fetched HTML for literal "http://" URLs on this HTTPS page: found ${s.security.mixedContentCount}.`,
-            fix: "Change every hardcoded http:// resource URL to https:// (or a protocol-relative // URL).",
-            snippet: `<img\n-  src="http://cdn.example.com/logo.png"\n+  src="https://cdn.example.com/logo.png"\n/>`,
-            language: "diff",
-        });
-    }
-    if (!s.security.hasDoctype) {
-        candidates.push({
-            id: "doctype",
-            category: "Security & Performance",
-            target: "<!DOCTYPE html>",
-            problem: "No HTML5 doctype declaration was found, which can trigger inconsistent quirks-mode rendering across browsers.",
-            evidence: "Checked the first characters of the fetched HTML document \u2014 it does not begin with <!DOCTYPE html>.",
-            fix: "Add <!DOCTYPE html> as the very first line of the document.",
-            snippet: `+  <!DOCTYPE html>\n   <html lang="en">`,
-            language: "diff",
-        });
-    }
-    if (s.security.hasMetaRefresh) {
-        candidates.push({
-            id: "meta-refresh",
-            category: "Security & Performance",
-            target: '<meta http-equiv="refresh">',
-            problem: "A meta-refresh redirect was found, which is an outdated pattern that hurts SEO and accessibility.",
-            evidence: 'Found <meta http-equiv="refresh" content="\u2026"> in the fetched HTML.',
-            fix: "Replace client-side meta-refresh redirects with a proper server-side 301/302 redirect.",
-            snippet: `<head>\n-  <meta http-equiv="refresh" content="0; url=/new-page" />\n+  <!-- use a server-side redirect instead -->\n</head>`,
-            language: "diff",
-        });
-    }
-    if (s.security.redirectHopCount >= 3) {
-        candidates.push({
-            id: "redirect-chain",
-            category: "Security & Performance",
-            target: `Redirect chain (${s.security.redirectHopCount} hops)`,
-            problem: `This URL takes ${s.security.redirectHopCount} redirect hops to resolve, adding latency and diluting SEO signal.`,
-            evidence: `Manually followed the redirect chain for this URL, counting each 3xx response with a Location header: ${s.security.redirectHopCount} hops before reaching a final 2xx response.`,
-            fix: "Collapse the chain so the URL redirects directly to its final destination in a single hop.",
-            snippet: `# nginx — point the source URL straight at the final destination\n-  /old -> /intermediate -> /newer -> /final\n+  /old -> /final`,
-            language: "diff",
-        });
-    }
-    if (s.security.responseTimeMs > 3000) {
-        candidates.push({
-            id: "slow-response",
-            category: "Security & Performance",
-            target: "Server response time",
-            problem: `The page took ${(s.security.responseTimeMs / 1000).toFixed(1)}s to respond, well above the ~1s target for a good first impression.`,
-            evidence: `Timed the live request from send to first byte of the final response: ${s.security.responseTimeMs}ms.`,
-            fix: "Investigate server-side latency — caching, database query time, or cold-start delay on serverless functions.",
-            snippet: `// Add server-side caching for expensive routes\n+  export const revalidate = 3600; // ISR cache for 1 hour`,
-            language: "diff",
-        });
-    }
-    const lowestCats = [...categories].sort((a, b) => a.score - b.score).map((c) => c.label);
-    const ranked = candidates.sort((a, b) => lowestCats.indexOf(a.category) - lowestCats.indexOf(b.category));
-    return ranked.slice(0, 4);
-}
-async function generateVerdictWithGemini(host, overall, categories, weakestLabel) {
-    const prompt = `You are an expert website auditor writing a one-line executive verdict for a report.
-Site: "${host}". Overall score: ${overall.toFixed(1)}/10. Category scores: ${categories
-        .map((c) => `${c.label}: ${c.score.toFixed(1)}`)
-        .join(", ")}. Weakest area: ${weakestLabel}.
-
-Write ONE sentence, direct and specific (not generic filler), that a founder would actually
-find useful — reference the weakest area concretely. No hashtags, no emoji, no "AI" mentions.
-
-Return ONLY valid JSON (no markdown fences) matching this exact shape:
-{ "verdict": "one specific, honest sentence" }`;
-    const result = await (0, ai_1.generateJsonForTask)("VERDICT", prompt, { temperature: 0.75 });
-    if (result && typeof result.verdict === "string" && result.verdict.trim()) {
-        return result;
-    }
-    return null;
-}
-/**
- * Durable behavioral contract for promo-copy generation, sent as the
- * system message rather than folded into the user prompt — this is what
- * makes BYOK output consistently high-quality regardless of which model
- * a user points their key at.
- */
-const PROMO_SYSTEM_PROMPT = `You are Audityxe's staff social media copywriter. You write promo copy for real website audit results that founders and developers post to their own X/Twitter and LinkedIn accounts to share proof of their site's quality.
-
-Hard rules, always:
-- Every number you use (overall score, category scores) must come directly from the data given to you in the user message. Never invent, round misleadingly, or hallucinate a score.
-- Never use the words "AI", "artificial intelligence", "GPT", or any model/vendor name — the audit engine is described as deterministic, not AI-branded, in Audityxe's own marketing.
-- Never use generic SaaS filler phrases: "revolutionize", "supercharge", "next-gen", "game-changer", "unlock your potential", "check out my audit".
-- Avoid em dashes; use periods or commas instead.
-- No emojis unless the user's own brand voice implies otherwise (default: no emojis).
-- Each output must sound like a distinct piece of writing, not two versions of the same sentence — vary sentence structure, opening, and rhythm between the two posts you write.
-- Output ONLY the JSON object requested in the user message. No markdown fences, no preamble, no explanation outside the JSON.
-
-Voice: confident but not boastful, specific rather than vague, written the way a technical founder actually talks — short sentences, real numbers, no hype.`;
-async function generatePromoWithGemini(host, overall, categories, strongestLabel, weakestLabel, byok) {
-    const prompt = `Site: "${host}". Overall score: ${overall.toFixed(1)}/10. Category scores:
-${categories.map((c) => `${c.label}: ${c.score.toFixed(1)}`).join(", ")}. Strongest area:
-${strongestLabel}. Weakest area: ${weakestLabel}.
-
-Write two DIFFERENT posts:
-1. An X/Twitter post, under 280 characters, punchy and specific, mentioning the actual score and
-   referencing the weakest area by name. 2-3 relevant hashtags.
-2. A LinkedIn post, longer and more professional, structured with 3-4 bullet points that each
-   reference a specific real category score from above, ending with a takeaway line.
-
-Return ONLY valid JSON (no markdown fences) matching this exact shape:
-{ "xPost": "...", "linkedinPost": "..." }`;
-    const result = await (0, ai_1.generateJsonForTask)("PROMO", prompt, {
-        temperature: 0.9,
-        systemPrompt: PROMO_SYSTEM_PROMPT,
-        byok,
-    });
-    if (result && typeof result.xPost === "string" && typeof result.linkedinPost === "string") {
-        return result;
-    }
-    return null;
-}
-/**
- * Durable behavioral contract for the banner art-direction task.
- */
-const BANNER_SYSTEM_PROMPT = `You are a senior graphic designer at a top brand studio, art-directing shareable 1200x630 social banners for website audit results. You think in typographic hierarchy and layout constraints, not marketing copy.
-
-Hard rules, always:
-- The headline must be short enough to sit at 56-64px type without wrapping more than twice.
-- The tagline must support the headline without repeating any of its words.
-- Choose exactly ONE word, copied verbatim from your own headline, to visually emphasize with a color accent.
-- Never use the word "AI" or any model/vendor name anywhere in the output.
-- Base every claim strictly on the score data given to you — never invent a score.
-- Output ONLY the JSON object requested in the user message. No markdown fences, no preamble.`;
-/**
- * BANNER task: writes with a senior graphic designer persona so the
- * shareable banner reads like an actual designed creative, not a
- * template fill-in. Produces a short headline, a one-line tagline, one
- * word to visually emphasize, and a layout direction. Falls back to a
- * deterministic, still-designed default if the AI call is unavailable.
- */
-async function generateBannerDesign(host, overall, categories, byok) {
-    const prompt = `Site: "${host}", overall score ${overall.toFixed(1)}/10, category scores: ${categories
-        .map((c) => `${c.label}: ${c.score.toFixed(1)}`)
-        .join(", ")}.
-
-Also choose whether the score badge should be a large centered circular badge
-("centered-badge") or a compact left-aligned stat block ("left-stacked") based on how much
-headline text there is.
-
-Return ONLY valid JSON (no markdown fences) matching this exact shape:
-{
-  "headline": "max 6 words, punchy, describes the audit outcome",
-  "tagline": "max 12 words, one supporting line, no repetition of the headline",
-  "accentWord": "exactly one word copied verbatim from the headline to emphasize",
-  "layout": "centered-badge" | "left-stacked"
-}`;
-    const result = await (0, ai_1.generateJsonForTask)("BANNER", prompt, {
-        temperature: 0.75,
-        systemPrompt: BANNER_SYSTEM_PROMPT,
-        byok,
-    });
-    if (result &&
-        typeof result.headline === "string" &&
-        typeof result.tagline === "string" &&
-        typeof result.accentWord === "string" &&
-        (result.layout === "centered-badge" || result.layout === "left-stacked")) {
-        return result;
-    }
-    return null;
-}
-function defaultBannerDesign(host, overall) {
-    if (overall >= 8.3) {
-        return {
-            headline: "Nearly Best-in-Class",
-            tagline: `${host} scored ${overall.toFixed(1)}/10 \u2014 a few fixes from perfect.`,
-            accentWord: "Best-in-Class",
-            layout: "centered-badge",
-        };
-    }
-    if (overall >= 5.5) {
-        return {
-            headline: "Solid Engine, Vague Value Prop",
-            tagline: `${host} scored ${overall.toFixed(1)}/10 on a live audit.`,
-            accentWord: "Vague",
-            layout: "centered-badge",
-        };
-    }
-    return {
-        headline: "This Site Needs Work",
-        tagline: `${host} scored ${overall.toFixed(1)}/10 \u2014 full breakdown inside.`,
-        accentWord: "Needs",
-        layout: "left-stacked",
-    };
-}
-/* ────────────────────────────────────────────────────────────────
-   Deterministic fallback copy (used only when the writing backend is
-   unavailable/unconfigured) — still fully real, derived from the
-   actual measured scores, just not model-authored.
-   ──────────────────────────────────────────────────────────────── */
-function verdictFor(overall, host, weakestLabel) {
-    if (overall >= 8.3) {
-        return `${host} is in strong shape \u2014 ${weakestLabel} is the one area still worth tightening.`;
-    }
-    if (overall >= 5.5) {
-        return `${host} has a solid foundation, but ${weakestLabel.toLowerCase()} is holding the overall score back.`;
-    }
-    return `${host} needs focused work, starting with ${weakestLabel.toLowerCase()}.`;
-}
-function buildPromo(host, overall, weakestLabel) {
-    const xPost = `Just ran a full site audit on ${host} \uD83D\uDD0D\n\nScore: ${overall.toFixed(1)}/10\n\nBiggest opportunity: ${weakestLabel}\n\nFull breakdown \u2193\n\n#buildinpublic #webdesign #CRO`;
-    const linkedinPost = `I ran a full technical + UX audit on ${host}. Here's what stood out:\n\nOverall score: ${overall.toFixed(1)}/10\n\n\u2022 Messaging clarity has room to sharpen the core value prop\n\u2022 A few CRO quick-wins could meaningfully lift conversion\n\u2022 Technical SEO fundamentals need a pass on metadata\n\u2022 ${weakestLabel} is the single biggest opportunity right now\n\nSmall, specific changes compound fast. Worth a 10-minute audit before your next launch.`;
-    return { xPost, linkedinPost };
-}
-/* ────────────────────────────────────────────────────────────────
-   Live fetch + orchestration
-   ──────────────────────────────────────────────────────────────── */
-async function fetchWithTimeout(url, timeoutMs, retries = 1) {
-    try {
-        // The sitemap URL in particular can come from inside a site's own
-        // robots.txt (the "Sitemap:" directive), which is attacker-controlled
-        // content — validate it the same as any other user/site-supplied URL
-        // before ever fetching it.
-        await (0, url_safety_1.assertSafeUrl)(url);
-    }
-    catch {
-        return null;
-    }
-    for (let attempt = 0; attempt <= retries; attempt++) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
+    const probe = async (originVal) => {
         try {
-            let currentUrl = url;
-            let res;
-            // Follow up to 5 redirect hops ourselves (same SSRF re-validation as
-            // the main page fetch) — a single hop isn't enough for the common
-            // http→https→www chain, which previously made a perfectly real
-            // robots.txt/sitemap.xml wrongly report as missing.
-            for (let hop = 0; hop <= 5; hop++) {
-                res = await fetch(currentUrl, {
-                    signal: controller.signal,
-                    redirect: "manual",
-                    headers: { "User-Agent": USER_AGENT },
-                });
-                if (res.status >= 300 && res.status < 400 && hop < 5) {
-                    const location = res.headers.get("location");
-                    if (!location)
-                        break;
-                    const nextUrl = new URL(location, currentUrl).toString();
-                    try {
-                        await (0, url_safety_1.assertSafeUrl)(nextUrl);
-                    }
-                    catch {
-                        return null;
-                    }
-                    res.body?.cancel().catch(() => { });
-                    currentUrl = nextUrl;
-                    continue;
-                }
-                break;
-            }
-            return res;
+            const res = await (0, url_safety_1.fetchSafe)(targetUrl, {
+                method: "GET",
+                redirect: "follow",
+                timeoutMs,
+                allowLocal,
+                headers: { "User-Agent": BROWSER_UA, Origin: originVal },
+            });
+            const acao = (res.headers.get("access-control-allow-origin") || "").trim();
+            const acac = (res.headers.get("access-control-allow-credentials") || "").trim().toLowerCase();
+            await res.body?.cancel().catch(() => { });
+            return { acao, acac: acac === "true" };
         }
         catch {
-            if (attempt === retries)
-                return null;
-            // One quick retry absorbs transient DNS/TLS/connection hiccups —
-            // without this, a single dropped packet could wrongly report a
-            // real robots.txt/sitemap.xml as "could not be checked."
+            return null;
         }
-        finally {
-            clearTimeout(timer);
-        }
-    }
-    return null;
-}
-/** Fetches and parses the real /robots.txt for the target origin. Never
- * throws — a missing or unreachable robots.txt is itself a real, valid
- * finding (and is scored/flagged as such), not an error. */
-async function analyzeRobotsTxt(origin) {
-    const checkedUrl = `${origin}/robots.txt`;
-    const res = await fetchWithTimeout(checkedUrl, 4000);
-    if (!res) {
-        return { fetched: false, exists: false, blocksAllCrawlers: false, referencesSitemap: false, sitemapUrls: [], ruleCount: 0, checkedUrl, httpStatus: null, aiBotsBlocked: [] };
-    }
-    if (!res.ok) {
-        return { fetched: true, exists: false, blocksAllCrawlers: false, referencesSitemap: false, sitemapUrls: [], ruleCount: 0, checkedUrl, httpStatus: res.status, aiBotsBlocked: [] };
-    }
-    const text = await res.text();
-    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const disallowAllForStar = /User-agent:\s*\*\s*[\r\n]+\s*Disallow:\s*\/\s*$/im.test(text) ||
-        (() => {
-            let currentIsStar = false;
-            for (const line of lines) {
-                if (/^user-agent:/i.test(line))
-                    currentIsStar = /\*\s*$/.test(line);
-                if (currentIsStar && /^disallow:\s*\/\s*$/i.test(line))
-                    return true;
-            }
-            return false;
-        })();
-    const sitemapUrls = lines
-        .filter((l) => /^sitemap:/i.test(l))
-        .map((l) => l.replace(/^sitemap:\s*/i, "").trim())
-        .filter(Boolean);
-    const ruleCount = lines.filter((l) => /^(disallow|allow):/i.test(l)).length;
-    // Walk robots.txt block-by-block (each starts at a User-agent line)
-    // and record which named AI crawlers get a "Disallow: /" (or any
-    // disallow with no matching Allow) inside their own block — distinct
-    // from the wildcard "blocks everyone" case above.
-    const aiBotsBlocked = [];
-    {
-        let currentAgents = [];
-        let blockHasFullDisallow = false;
-        const flush = () => {
-            if (blockHasFullDisallow) {
-                for (const a of currentAgents) {
-                    const known = KNOWN_AI_CRAWLERS.find((k) => k.toLowerCase() === a.toLowerCase());
-                    if (known && !aiBotsBlocked.includes(known))
-                        aiBotsBlocked.push(known);
-                }
-            }
-        };
-        for (const line of lines) {
-            if (/^user-agent:/i.test(line)) {
-                const agent = line.replace(/^user-agent:\s*/i, "").trim();
-                // A new User-agent line that isn't immediately preceded by
-                // another User-agent line starts a new block.
-                if (blockHasFullDisallow || currentAgents.length === 0) {
-                    flush();
-                    currentAgents = [agent];
-                    blockHasFullDisallow = false;
-                }
-                else {
-                    currentAgents.push(agent);
-                }
-                continue;
-            }
-            if (/^disallow:\s*\/\s*$/i.test(line))
-                blockHasFullDisallow = true;
-        }
-        flush();
-    }
-    return {
-        fetched: true,
-        exists: true,
-        blocksAllCrawlers: disallowAllForStar,
-        referencesSitemap: sitemapUrls.length > 0,
-        sitemapUrls,
-        ruleCount,
-        checkedUrl,
-        httpStatus: res.status,
-        aiBotsBlocked,
     };
-}
-/** Fetches the real /llms.txt for the target origin — the emerging
- * convention (proposed by Jeremy Howard/Answer.AI) for giving AI
- * answer engines a clean, markdown, LLM-readable summary of a site,
- * the way robots.txt/sitemap.xml serve traditional crawlers. */
-async function analyzeLlmsTxt(origin) {
-    const checkedUrl = `${origin}/llms.txt`;
-    const res = await fetchWithTimeout(checkedUrl, 4000);
-    if (!res)
-        return { fetched: false, exists: false, httpStatus: null, hasContent: false, checkedUrl };
-    if (!res.ok)
-        return { fetched: true, exists: false, httpStatus: res.status, hasContent: false, checkedUrl };
-    const text = await res.text();
-    return { fetched: true, exists: true, httpStatus: res.status, hasContent: text.trim().length > 20, checkedUrl };
-}
-/** Fetches and parses the real /sitemap.xml (or the URL referenced from
- * robots.txt, if present) for the target origin. Handles both a plain
- * <urlset> and a <sitemapindex> of nested sitemaps. */
-async function analyzeSitemapAt(candidateUrl) {
-    const res = await fetchWithTimeout(candidateUrl, 4000);
-    if (!res) {
-        return { fetched: false, exists: false, isValidXml: false, urlCount: 0, hasLastmod: false, isSitemapIndex: false, checkedUrl: candidateUrl, httpStatus: null };
+    const [untrustedRes, nullRes] = await Promise.all([probe(untrustedOrigin), probe("null")]);
+    if (untrustedRes) {
+        if (untrustedRes.acao === untrustedOrigin) {
+            result.originReflected = true;
+            if (untrustedRes.acac)
+                result.reflectWithCredentials = true;
+        }
+        else if (untrustedRes.acao === "*" && untrustedRes.acac) {
+            result.staticWildcardWithCredentials = true;
+        }
     }
-    if (!res.ok) {
-        return { fetched: true, exists: false, isValidXml: false, urlCount: 0, hasLastmod: false, isSitemapIndex: false, checkedUrl: candidateUrl, httpStatus: res.status };
+    if (nullRes && nullRes.acao === "null" && nullRes.acac) {
+        result.nullOriginWithCredentials = true;
     }
-    const text = await res.text();
-    const isValidXml = /<\?xml/i.test(text) || /<urlset[\s>]/i.test(text) || /<sitemapindex[\s>]/i.test(text);
-    const isSitemapIndex = /<sitemapindex[\s>]/i.test(text);
-    const urlCount = isSitemapIndex
-        ? (text.match(/<sitemap>/gi) || []).length
-        : (text.match(/<url>/gi) || []).length;
-    const hasLastmod = /<lastmod>/i.test(text);
-    return {
-        fetched: true,
-        exists: isValidXml && urlCount > 0,
-        isValidXml,
-        urlCount,
-        hasLastmod,
-        isSitemapIndex,
-        checkedUrl: candidateUrl,
-        httpStatus: res.status,
+    return result;
+}
+// =============================================================================
+// Redirects & Cookies Analysis
+// =============================================================================
+function analyzeRedirectsAndCookies(snapshot, siteContext) {
+    const findings = [];
+    const pass = (label, detail) => findings.push({ status: "pass", label, detail });
+    const warn = (label, detail) => findings.push({ status: "warning", label, detail });
+    const fail = (label, detail) => findings.push({ status: "fail", label, detail });
+    const hops = snapshot.redirectChain;
+    if (snapshot.redirectLoopDetected) {
+        fail("Redirect loop detected", `Redirect chain looped back to a previously visited URL (${hops.map((h) => `${h.status} ${h.url}`).join(" → ")}).`);
+    }
+    else if (snapshot.httpsDowngradeDetected) {
+        fail("HTTPS downgrade redirect detected", `Redirect chain downgraded an HTTPS request to unencrypted HTTP (${hops.map((h) => `${h.status} ${h.url}`).join(" → ")}).`);
+    }
+    else if (snapshot.httpsUpgradeMissing) {
+        fail("HTTPS upgrade missing", "The site was served over plain HTTP without redirecting to HTTPS. Configure a permanent 301 redirect to HTTPS.");
+    }
+    else if (hops.length > 3) {
+        warn(`Long redirect chain (${hops.length} hops)`, `Redirect chain has ${hops.length} hops (${hops.map((h) => `${h.status} ${h.url}`).join(" → ")}), adding avoidable latency.`);
+    }
+    else {
+        pass(hops.length > 1 ? "Healthy HTTPS redirect chain" : "No problematic redirects", hops.length > 1
+            ? `Clean redirect to canonical HTTPS URL (${hops.length - 1} hop${hops.length === 2 ? "" : "s"}).`
+            : "Page responded directly without problematic redirects or HTTPS downgrades.");
+    }
+    if (snapshot.cookiesOmittedPossiblyBotGated) {
+        warn("Cookie flags could not be fully verified", "The response appeared bot-gated or challenged before setting cookies; cookie security flags could not be verified.");
+        return findings;
+    }
+    if (snapshot.setCookieHeaders.length === 0) {
+        pass("No insecure cookies set", "The server did not set any cookies on this request.");
+        return findings;
+    }
+    const isHttps = snapshot.finalUrl.startsWith("https://");
+    const sessionCookieRe = /(?:session|sess|sid|auth|token|jwt|next-auth|phpsessid|jsessionid|asp\.net_sessionid|connect\.sid|laravel_session|remember_me)/i;
+    const csrfConsentThemeRe = /(?:csrf|xsrf|_csrf|cookie.?consent|cookieconsent|cookiebot|onetrust|optanon|osano|theme|dark_?mode|color_?scheme|locale|lang|sidebar|tz|timezone)/i;
+    const trackingCookieRe = /^(?:_ga|_gid|_gat|_gcl_|_fbp|_fbc|_clck|_clsk|_uetsid|_uetvid|_ttp|_pin_unauth|_hjid|_hjSession)/i;
+    const insecureCookies = [];
+    const missingHttpOnlySession = [];
+    const sameSiteNoneSession = [];
+    const trackingWithoutConsent = [];
+    for (const raw of snapshot.setCookieHeaders) {
+        const parsed = parseSingleSetCookie(raw);
+        if (!parsed)
+            continue;
+        const { name, hasSecure, hasHttpOnly, sameSite } = parsed;
+        const isSession = sessionCookieRe.test(name);
+        const isJsAccessibleExpected = csrfConsentThemeRe.test(name);
+        const isTracking = trackingCookieRe.test(name);
+        if (isHttps && !hasSecure) {
+            insecureCookies.push(`${name} (missing Secure)`);
+        }
+        if (sameSite === "none" && !hasSecure) {
+            insecureCookies.push(`${name} (SameSite=None without Secure)`);
+        }
+        if (isSession && !isJsAccessibleExpected) {
+            if (!hasHttpOnly)
+                missingHttpOnlySession.push(name);
+            if (sameSite === "none" && hasSecure)
+                sameSiteNoneSession.push(name);
+        }
+        if (isTracking && !siteContext?.hasCookieConsentBanner) {
+            trackingWithoutConsent.push(name);
+        }
+    }
+    if (insecureCookies.length > 0) {
+        fail("Insecure cookie flags detected", `Cookie(s) missing required Secure flag over HTTPS: ${insecureCookies.join("; ")}.`);
+    }
+    if (missingHttpOnlySession.length > 0) {
+        warn("Session cookie missing HttpOnly", `Session/auth cookie(s) accessible to JavaScript (XSS theft risk): ${missingHttpOnlySession.join(", ")}.`);
+    }
+    if (sameSiteNoneSession.length > 0) {
+        warn("Session cookie uses SameSite=None", `Session/auth cookie(s) (${sameSiteNoneSession.join(", ")}) use SameSite=None, increasing CSRF exposure.`);
+    }
+    if (trackingWithoutConsent.length > 0) {
+        warn("Tracking cookies set without visible consent banner", `Analytics/advertising cookie(s) (${trackingWithoutConsent.join(", ")}) were set before any visible cookie consent banner was detected.`);
+    }
+    if (insecureCookies.length === 0 &&
+        missingHttpOnlySession.length === 0 &&
+        sameSiteNoneSession.length === 0 &&
+        trackingWithoutConsent.length === 0) {
+        pass(`Cookie flags verified (${snapshot.setCookieHeaders.length} cookie${snapshot.setCookieHeaders.length === 1 ? "" : "s"})`, "All observed cookies carry appropriate security attributes.");
+    }
+    return findings;
+}
+function parseSingleSetCookie(raw) {
+    const parts = raw.split(";").map((p) => p.trim());
+    const first = parts[0] || "";
+    const eq = first.indexOf("=");
+    if (eq <= 0)
+        return null;
+    const name = first.slice(0, eq).trim();
+    if (!name)
+        return null;
+    let hasSecure = false;
+    let hasHttpOnly = false;
+    let sameSite = null;
+    for (const attr of parts.slice(1)) {
+        const lower = attr.toLowerCase();
+        if (lower === "secure")
+            hasSecure = true;
+        else if (lower === "httponly")
+            hasHttpOnly = true;
+        else if (lower.startsWith("samesite=")) {
+            const val = lower.slice("samesite=".length).trim();
+            if (val === "strict" || val === "lax" || val === "none")
+                sameSite = val;
+        }
+    }
+    return { name, hasSecure, hasHttpOnly, sameSite };
+}
+// =============================================================================
+// Aggregate Category Scoring, Fixes, and Full `runAudit` Orchestrator
+// =============================================================================
+function scoreFromFindings(findings, baseScore = 10) {
+    let score = baseScore;
+    for (const f of findings) {
+        if (f.unverifiable)
+            continue;
+        if (f.status === "fail")
+            score -= 2.2;
+        else if (f.status === "warning")
+            score -= 0.9;
+    }
+    return Math.max(0, Math.min(10, Math.round(score * 10) / 10));
+}
+function deriveCategoriesAndOverall(input) {
+    const { snapshot, htmlAnalysis, secHeaders, siteContext, modules, aeoBlockedCount } = input;
+    const modById = new Map(modules.map((m) => [m.id, m]));
+    const modScore = (id) => {
+        const m = modById.get(id);
+        return m && m.score !== null ? m.score : null;
     };
+    const hasCriticalIn = (id) => modById.get(id)?.status === "critical";
+    // 1. Security (integrates headers, TLS, DNS security, email auth, sensitive paths, CORS, cookies, redirects!)
+    let securityScore = secHeaders.score;
+    const tlsMod = modById.get("tls");
+    if (tlsMod?.score !== null && tlsMod?.score !== undefined) {
+        securityScore = (securityScore + tlsMod.score) / 2;
+    }
+    const dnsMod = modById.get("dns-security");
+    if (dnsMod?.score !== null && dnsMod?.score !== undefined) {
+        securityScore = securityScore * 0.85 + dnsMod.score * 0.15;
+    }
+    const emailMod = modById.get("email-auth");
+    if (emailMod?.score !== null && emailMod?.score !== undefined) {
+        securityScore = securityScore * 0.9 + emailMod.score * 0.1;
+    }
+    if (snapshot.httpsUpgradeMissing || snapshot.httpsDowngradeDetected || snapshot.redirectLoopDetected) {
+        securityScore = Math.min(securityScore, 3.5);
+    }
+    if (hasCriticalIn("security-posture") || hasCriticalIn("tls") || hasCriticalIn("dns-security")) {
+        securityScore = Math.min(securityScore, 3.0);
+    }
+    securityScore = Math.max(0, Math.min(10, Math.round(securityScore * 10) / 10));
+    // 2. SEO (integrates title, meta, canonical, headings, noindex/X-Robots-Tag, broken links, crawl, AEO!)
+    let seoScore = 9.5;
+    if (htmlAnalysis.isNoindex)
+        seoScore -= 4.5;
+    if (!htmlAnalysis.isJsRenderedShell) {
+        if (htmlAnalysis.titleLength === 0)
+            seoScore -= 2.5;
+        else if (htmlAnalysis.titleLength < 15 || htmlAnalysis.titleLength > 75)
+            seoScore -= 0.6;
+        if (htmlAnalysis.metaDescriptionLength === 0)
+            seoScore -= 1.5;
+        else if (htmlAnalysis.metaDescriptionLength < 50 || htmlAnalysis.metaDescriptionLength > 175)
+            seoScore -= 0.4;
+        if (htmlAnalysis.h1Count === 0)
+            seoScore -= 1.8;
+        else if (htmlAnalysis.h1Count > 1)
+            seoScore -= 0.7;
+    }
+    else {
+        seoScore -= 1.2;
+    }
+    if (!htmlAnalysis.hasCanonical)
+        seoScore -= 0.7;
+    if (htmlAnalysis.headingOrderIssues.length > 0)
+        seoScore -= Math.min(1.5, htmlAnalysis.headingOrderIssues.length * 0.6);
+    if (htmlAnalysis.hasMetaRefreshRedirect)
+        seoScore -= 0.8;
+    if (!htmlAnalysis.hasLangAttribute)
+        seoScore -= 0.5;
+    const seoModVal = modScore("seo");
+    if (seoModVal !== null)
+        seoScore = (seoScore + seoModVal) / 2;
+    if (aeoBlockedCount > 0)
+        seoScore -= Math.min(1.2, aeoBlockedCount * 0.3);
+    if (input.lighthouseSeoScore !== null)
+        seoScore = (seoScore + input.lighthouseSeoScore / 10) / 2;
+    seoScore = Math.max(0, Math.min(10, Math.round(seoScore * 10) / 10));
+    // 3. UI/UX (viewport, accessibility, forms, Lighthouse performance/a11y!)
+    let uiuxScore = 9.2;
+    if (!htmlAnalysis.hasViewport)
+        uiuxScore -= 3.5;
+    if (!htmlAnalysis.hasDoctype)
+        uiuxScore -= 0.8;
+    if (htmlAnalysis.mixedContentUrls.length > 0 && snapshot.finalUrl.startsWith("https://"))
+        uiuxScore -= 1.8;
+    const a11yModVal = modScore("accessibility");
+    if (a11yModVal !== null)
+        uiuxScore = (uiuxScore + a11yModVal) / 2;
+    if (htmlAnalysis.formsCount > 0 && htmlAnalysis.formFieldsUnlabeled > 0) {
+        uiuxScore -= Math.min(1.8, htmlAnalysis.formFieldsUnlabeled * 0.5);
+    }
+    if (input.lighthouseA11yScore !== null)
+        uiuxScore = (uiuxScore + input.lighthouseA11yScore / 10) / 2;
+    if (input.lighthousePerfScore !== null)
+        uiuxScore = uiuxScore * 0.8 + (input.lighthousePerfScore / 10) * 0.2;
+    else if (snapshot.ttfbMs > 1500)
+        uiuxScore -= 0.8;
+    uiuxScore = Math.max(0, Math.min(10, Math.round(uiuxScore * 10) / 10));
+    // 4. CRO (DOM-based CTA without double-counting; NO <=4.0 cap on non-commercial sites!)
+    let croScore = 8.6;
+    if (!htmlAnalysis.isJsRenderedShell) {
+        if (siteContext.isCommercial) {
+            if (htmlAnalysis.ctaCount === 0)
+                croScore -= 2.2;
+            else if (!htmlAnalysis.hasAboveFoldCta)
+                croScore -= 1.0;
+        }
+        else if (!siteContext.isLoginPage && !htmlAnalysis.hasAboveFoldCta && siteContext.siteType === "marketing") {
+            croScore -= 0.8;
+        }
+        if (htmlAnalysis.wordCount < 100 && !siteContext.isLoginPage) {
+            croScore -= 1.5;
+        }
+        if (htmlAnalysis.readability.fleschReadingEase !== null && htmlAnalysis.readability.fleschReadingEase < 25) {
+            croScore -= 0.8;
+        }
+    }
+    const legalModVal = modScore("site-context");
+    if (legalModVal !== null)
+        croScore = croScore * 0.75 + legalModVal * 0.25;
+    const auxModVal = modScore("auxiliary-assets");
+    if (auxModVal !== null)
+        croScore = croScore * 0.85 + auxModVal * 0.15;
+    if (input.lighthousePerfScore !== null)
+        croScore = croScore * 0.85 + (input.lighthousePerfScore / 10) * 0.15;
+    croScore = Math.max(0, Math.min(10, Math.round(croScore * 10) / 10));
+    // 5. Messaging (clarity, value prop, readability, answer readiness, monetization hygiene)
+    let messagingScore = 8.8;
+    if (!htmlAnalysis.isJsRenderedShell) {
+        if (!htmlAnalysis.titleText && !htmlAnalysis.h1Texts.length)
+            messagingScore -= 3.0;
+        if (htmlAnalysis.metaDescriptionLength === 0)
+            messagingScore -= 1.2;
+        if (htmlAnalysis.wordCount < 80 && !siteContext.isLoginPage)
+            messagingScore -= 1.5;
+        if (htmlAnalysis.readability.fleschReadingEase !== null && htmlAnalysis.readability.fleschReadingEase < 30) {
+            messagingScore -= 0.8;
+        }
+    }
+    const monetization = (0, deep_signals_1.extractDeepSignals)(snapshot.html, snapshot.headers["server"] || null, snapshot.headers["x-robots-tag"] || null, snapshot.finalUrl).monetization;
+    const adNetworkCount = (monetization.adSenseDetected ? 1 : 0) + monetization.otherAdNetworksDetected.length;
+    if (adNetworkCount >= 3)
+        messagingScore -= 1.0;
+    messagingScore = Math.max(0, Math.min(10, Math.round(messagingScore * 10) / 10));
+    // 6. Brand (Open Graph, social preview, favicon, structured data, canonical, build hygiene)
+    let brandScore = 8.8;
+    const socialModVal = modScore("social-meta");
+    if (socialModVal !== null)
+        brandScore = (brandScore + socialModVal) / 2;
+    const techHygieneVal = modScore("tech-hygiene");
+    if (techHygieneVal !== null)
+        brandScore = (brandScore + techHygieneVal) / 2;
+    brandScore = Math.max(0, Math.min(10, Math.round(brandScore * 10) / 10));
+    const categories = [
+        { key: "messaging", label: "Messaging & Clarity", score: messagingScore },
+        { key: "uiux", label: "UI/UX & Accessibility", score: uiuxScore },
+        { key: "cro", label: "CRO & Conversion Path", score: croScore },
+        { key: "seo", label: "SEO Foundations", score: seoScore },
+        { key: "brand", label: "Brand & Social Presence", score: brandScore },
+        { key: "security", label: "Security & Trust", score: securityScore },
+    ];
+    let overall = categories.reduce((sum, c) => sum + c.score, 0) / categories.length;
+    // Critical security ceiling: never give a high overall score when critical security exposure exists!
+    if (snapshot.httpsUpgradeMissing ||
+        snapshot.httpsDowngradeDetected ||
+        snapshot.redirectLoopDetected ||
+        hasCriticalIn("security-posture") ||
+        hasCriticalIn("tls") ||
+        hasCriticalIn("dns-security")) {
+        overall = Math.min(overall, 5.0);
+    }
+    overall = Math.max(0, Math.min(10, Math.round(overall * 10) / 10));
+    return { categories, overall };
 }
-const MAX_HTML_BYTES = 8 * 1024 * 1024; // 8MB — generous for real pages, protects against a hostile/oversized response
-const USER_AGENT = "Mozilla/5.0 (compatible; AudityxeBot/1.0; +https://audityxe.xyz)";
-async function readBodyCapped(res, maxBytes) {
-    const reader = res.body?.getReader();
-    if (!reader)
-        return res.text();
-    const decoder = new TextDecoder();
-    let received = 0;
-    let out = "";
-    while (true) {
-        const { done, value } = await reader.read();
-        if (done)
-            break;
-        received += value.byteLength;
-        if (received > maxBytes) {
-            reader.cancel().catch(() => { });
-            throw new Error("The page response was too large to analyze (over 8MB).");
-        }
-        out += decoder.decode(value, { stream: true });
-    }
-    out += decoder.decode();
-    return out;
-}
-async function fetchHtml(rawUrl) {
-    const url = normalizeUrl(rawUrl);
-    if (url.length > 2048) {
-        throw new Error("That URL is too long.");
-    }
-    // Validates protocol, hostname, and (via DNS resolution) that it's not
-    // a private/internal address — see lib/url-safety.ts for the full
-    // SSRF threat model this defends against.
-    const initialParsed = await (0, url_safety_1.assertSafeUrl)(url);
-    if (!initialParsed.hostname.includes(".") && initialParsed.hostname !== "localhost") {
-        // "localhost" itself is already blocked by assertSafeUrl; this extra
-        // check catches bare single-word hosts (e.g. "foo") that resolve
-        // publicly but are almost certainly a typo, not a real audit target.
-        throw new Error(`"${rawUrl}" doesn't look like a valid domain. Try something like example.com.`);
-    }
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 12000);
-    const startedAt = Date.now();
-    try {
-        // Follow redirects manually (rather than fetch's redirect:"follow") so
-        // we can count real hops, detect an https→http downgrade, and — most
-        // importantly — re-validate every single hop against the SSRF
-        // allowlist before following it. A malicious site could otherwise
-        // redirect a perfectly safe public URL straight to
-        // http://169.254.169.254/ and have us fetch it anyway.
-        let currentUrl = url;
-        let hopCount = 0;
-        let downgradeDetected = false;
-        const visited = new Set();
-        let res;
-        while (true) {
-            if (visited.has(currentUrl)) {
-                throw new Error("This URL redirects in a loop and never resolves.");
-            }
-            visited.add(currentUrl);
-            await (0, url_safety_1.assertSafeUrl)(currentUrl);
-            res = await fetch(currentUrl, {
-                redirect: "manual",
-                signal: controller.signal,
-                headers: {
-                    "User-Agent": USER_AGENT,
-                    Accept: "text/html,application/xhtml+xml",
-                },
-            });
-            const isRedirect = res.status >= 300 && res.status < 400;
-            const location = res.headers.get("location");
-            if (isRedirect && location) {
-                const nextUrl = new URL(location, currentUrl).toString();
-                if (currentUrl.startsWith("https://") && nextUrl.startsWith("http://")) {
-                    downgradeDetected = true;
-                }
-                hopCount++;
-                if (hopCount > 8) {
-                    throw new Error("This URL redirects too many times (over 8 hops).");
-                }
-                currentUrl = nextUrl;
-                continue;
-            }
-            break;
-        }
-        if (!res.ok) {
-            throw new Error(`Site responded with status ${res.status}`);
-        }
-        const contentType = res.headers.get("content-type") || "";
-        if (contentType && !/text\/html|application\/xhtml/i.test(contentType)) {
-            throw new Error(`URL did not return an HTML page (got ${contentType.split(";")[0]}).`);
-        }
-        const declaredLength = Number(res.headers.get("content-length") || 0);
-        if (declaredLength > MAX_HTML_BYTES) {
-            throw new Error("The page response was too large to analyze (over 8MB).");
-        }
-        const html = await readBodyCapped(res, MAX_HTML_BYTES);
-        if (!html || html.trim().length < 20) {
-            throw new Error("The page returned an empty response.");
-        }
-        return {
-            html,
-            finalUrl: currentUrl,
-            headers: res.headers,
-            redirectHopCount: hopCount,
-            httpDowngradeDetected: downgradeDetected,
-            responseTimeMs: Date.now() - startedAt,
-        };
-    }
-    catch (err) {
-        if (err instanceof Error && err.name === "AbortError") {
-            throw new Error("The site took too long to respond (timed out after 15s).");
-        }
-        throw err;
-    }
-    finally {
-        clearTimeout(timeout);
-    }
-}
-/**
- * Parses a Content-Security-Policy header into a directive → source-list
- * map, per the CSP3 grammar (directives separated by `;`, each a
- * directive-name followed by space-separated source expressions).
- * Directive names are lowercased for case-insensitive lookups; values
- * keep their original casing (nonces/hashes are case-sensitive).
- * Malformed input degrades to an empty map rather than throwing — a
- * hand-authored CSP header is exactly the kind of value likely to have
- * a stray typo, and a parse failure here must never break the audit.
- */
-function parseCsp(csp) {
-    const directives = new Map();
-    if (!csp)
-        return directives;
-    csp
-        .split(";")
-        .map((d) => d.trim())
-        .filter(Boolean)
-        .forEach((d) => {
-        const [name, ...values] = d.split(/\s+/);
-        if (!name)
-            return;
-        directives.set(name.toLowerCase(), values);
-    });
-    return directives;
-}
-/** The CSP spec's own fallback chain for the directives that gate script
- * execution: script-src falls back to default-src when absent, and
- * style-src does the same. Returns the effective source list for a
- * "fetch directive" that participates in this fallback. */
-function cspEffectiveSources(directives, name) {
-    return directives.get(name) ?? directives.get("default-src") ?? [];
-}
-function extractSecurityFromResponse(headers, finalUrl, redirectHopCount, httpDowngradeDetected, responseTimeMs) {
-    const get = (name) => headers.get(name) || "";
-    const hsts = get("strict-transport-security");
-    const hstsMaxAgeMatch = hsts.match(/max-age\s*=\s*(\d+)/i);
-    const csp = get("content-security-policy");
-    const cspDirectives = parseCsp(csp);
-    const cspScriptSources = cspEffectiveSources(cspDirectives, "script-src");
-    const cspStyleSources = cspEffectiveSources(cspDirectives, "style-src");
-    // A bare "*" token is a true wildcard; "*.example.com" is a scoped
-    // wildcard subdomain match and is not treated as the same severity of
-    // finding — conflating the two was part of what made the old
-    // whole-string regex approach inaccurate.
-    const isBareWildcard = (src) => src === "*" || src === "http:" || src === "https:";
-    const referrerPolicy = get("referrer-policy").toLowerCase();
-    // getSetCookie() is the standard way to read multiple Set-Cookie values;
-    // fall back to a single get() for runtimes without it.
-    const rawCookies = typeof headers.getSetCookie === "function"
-        ? headers.getSetCookie()
-        : get("set-cookie")
-            ? [get("set-cookie")]
-            : [];
-    const cookiesMissingSecure = rawCookies.filter((c) => !/;\s*secure/i.test(c)).length;
-    const cookiesMissingHttpOnly = rawCookies.filter((c) => !/;\s*httponly/i.test(c)).length;
-    const cookiesMissingSameSite = rawCookies.filter((c) => !/;\s*samesite\s*=/i.test(c)).length;
-    const cookiesPersistentCount = rawCookies.filter((c) => /;\s*(max-age|expires)\s*=/i.test(c)).length;
-    const cookiesSessionCount = rawCookies.length - cookiesPersistentCount;
-    const TRACKING_COOKIE_NAMES = /^(_ga|_gid|_gcl|_fbp|_fbc|_gat|_uetsid|_uetvid|_hjid|_hjSession|IDE|test_cookie|ajs_)/i;
-    const cookiesTrackingSuspectedCount = rawCookies.filter((c) => TRACKING_COOKIE_NAMES.test(c.split("=")[0].trim())).length;
-    const corsOrigin = get("access-control-allow-origin");
-    const corsCredentials = get("access-control-allow-credentials").toLowerCase();
-    const cacheControl = get("cache-control").toLowerCase();
-    const isSensitivePath = /\/(account|admin|dashboard|checkout|settings|login|profile)\b/i.test(finalUrl);
-    return {
-        finalIsHttps: finalUrl.startsWith("https://"),
-        redirectHopCount,
-        httpDowngradeDetected,
-        responseTimeMs,
-        hasHsts: !!hsts,
-        hstsMaxAge: hstsMaxAgeMatch ? Number(hstsMaxAgeMatch[1]) : null,
-        hstsIncludesSubDomains: /includesubdomains/i.test(hsts),
-        hstsPreload: /preload/i.test(hsts),
-        hasCsp: !!csp,
-        cspAllowsUnsafeInline: cspScriptSources.some((s) => s === "'unsafe-inline'"),
-        cspAllowsUnsafeEval: cspScriptSources.some((s) => s === "'unsafe-eval'"),
-        cspAllowsWildcardSource: cspScriptSources.some(isBareWildcard),
-        cspStyleAllowsUnsafeInline: cspStyleSources.some((s) => s === "'unsafe-inline'"),
-        cspHasObjectSrcNone: (cspDirectives.get("object-src") ?? cspDirectives.get("default-src") ?? []).includes("'none'"),
-        cspRestrictsBaseUri: cspDirectives.has("base-uri"),
-        cspHasFrameAncestors: cspDirectives.has("frame-ancestors"),
-        cspUsesNonceOrStrictDynamic: cspScriptSources.some((s) => s.startsWith("'nonce-") || s === "'strict-dynamic'"),
-        hasCspReportOnly: !!get("content-security-policy-report-only"),
-        hasXFrameOptions: !!get("x-frame-options"),
-        hasXContentTypeOptions: /nosniff/i.test(get("x-content-type-options")),
-        hasReferrerPolicy: !!referrerPolicy,
-        referrerPolicyIsWeak: referrerPolicy === "unsafe-url" || referrerPolicy === "no-referrer-when-downgrade",
-        hasPermissionsPolicy: !!get("permissions-policy"),
-        hasCoop: !!get("cross-origin-opener-policy"),
-        hasCoep: !!get("cross-origin-embedder-policy"),
-        hasCorp: !!get("cross-origin-resource-policy"),
-        hasClearSiteData: !!get("clear-site-data"),
-        exposesServerHeader: !!get("server") && !/^cloudflare$/i.test(get("server")),
-        serverHeaderValue: get("server") || null,
-        exposesPoweredBy: !!get("x-powered-by"),
-        poweredByValue: get("x-powered-by") || null,
-        hasCacheControl: !!cacheControl,
-        cacheControlIsPublicOnSensitivePage: isSensitivePath && /public/.test(cacheControl) && !/no-store|private/.test(cacheControl),
-        hasCompression: !!get("content-encoding"),
-        contentEncoding: get("content-encoding") || null,
-        cookieCount: rawCookies.length,
-        cookiesMissingSecure,
-        cookiesMissingHttpOnly,
-        cookiesMissingSameSite,
-        cookiesPersistentCount,
-        cookiesSessionCount,
-        cookiesTrackingSuspectedCount,
-        corsAllowsAnyOrigin: corsOrigin === "*",
-        corsAllowsCredentialsWithWildcard: corsOrigin === "*" && corsCredentials === "true",
-        xRobotsTagValue: get("x-robots-tag") || null,
+function buildFixesFromSnapshot(snapshot, htmlAnalysis, secHeaders, extra) {
+    const fixes = [];
+    let idx = 1;
+    const pushFix = (category, target, problem, evidence, fix, snippet, language) => {
+        fixes.push({ id: `fix-${idx++}`, category, target, problem, evidence, fix, snippet, language });
     };
-}
-async function auditOne(rawUrl) {
-    const fetched = await fetchHtml(rawUrl);
-    const signals = extractSignals(fetched.html, fetched.finalUrl);
-    signals.security = {
-        ...signals.security,
-        ...extractSecurityFromResponse(fetched.headers, fetched.finalUrl, fetched.redirectHopCount, fetched.httpDowngradeDetected, fetched.responseTimeMs),
-    };
-    const origin = new URL(fetched.finalUrl).origin;
-    const defaultSitemapUrl = `${origin}/sitemap.xml`;
-    const hostname = new URL(fetched.finalUrl).hostname;
-    // robots.txt and the default sitemap.xml location are fetched at the
-    // same time rather than sequentially — this used to be two sequential
-    // round-trips (each with its own retry), which could add up to ~16s
-    // on a slow/unresponsive host and was a real contributor to the whole
-    // audit occasionally exceeding serverless function time limits.
-    const [robotsTxt, defaultSitemap, tlsCert, llmsTxt] = await Promise.all([
-        analyzeRobotsTxt(origin),
-        analyzeSitemapAt(defaultSitemapUrl),
-        fetched.finalUrl.startsWith("https://")
-            ? (0, tls_check_1.checkTlsCertificate)(hostname)
-            : Promise.resolve({
-                fetched: false,
-                error: "Site is not served over HTTPS.",
-                protocol: null,
-                cipherName: null,
-                subjectCN: null,
-                issuerCN: null,
-                issuerOrg: null,
-                validFrom: null,
-                validTo: null,
-                daysUntilExpiry: null,
-                isExpired: false,
-                isSelfSigned: false,
-                hostnameMatches: false,
-                sanCount: 0,
-                altNames: [],
-                isWeakProtocol: false,
-                keyBits: null,
-                keyType: null,
-            }),
-        analyzeLlmsTxt(origin),
-    ]);
-    let sitemap = defaultSitemap;
-    const declaredSitemapUrl = robotsTxt.sitemapUrls[0];
-    if (!sitemap.exists && declaredSitemapUrl && declaredSitemapUrl !== defaultSitemapUrl) {
-        // Only worth a second (sequential) fetch if robots.txt points
-        // somewhere other than the default path we already tried.
-        sitemap = await analyzeSitemapAt(declaredSitemapUrl);
+    const lacksHttps = snapshot.httpsUpgradeMissing || !snapshot.finalUrl.startsWith("https://");
+    if (lacksHttps) {
+        pushFix("Security", "Web Server / CDN TLS Redirect", "Site does not enforce HTTPS.", `Final URL: ${snapshot.finalUrl}`, "Redirect all HTTP traffic permanently (301) to HTTPS and install a valid TLS certificate.", `# Nginx HTTP -> HTTPS redirect\nserver {\n  listen 80;\n  server_name example.com;\n  return 301 https://$host$request_uri;\n}`, "nginx");
     }
-    signals.robotsTxt = robotsTxt;
-    signals.sitemap = sitemap;
-    signals.llmsTxt = llmsTxt;
-    const categories = scoreFromSignals(signals);
-    const overall = Math.round((categories.reduce((sum, c) => sum + c.score, 0) / categories.length) * 10) / 10;
-    const host = hostOf(fetched.finalUrl);
-    return { host, overall, categories, signals, html: fetched.html, finalUrl: fetched.finalUrl, origin, tlsCert };
+    else if (snapshot.httpsDowngradeDetected) {
+        pushFix("Security", "Redirect Configuration", "HTTPS request was downgraded to HTTP in redirect chain.", snapshot.redirectChain.map((h) => `${h.status} ${h.url}`).join(" -> "), "Ensure all redirects target https:// directly without bouncing back to http://.", `return 301 https://$host$request_uri;`, "nginx");
+    }
+    else if (extra?.tlsFailed) {
+        pushFix("Security", "TLS Certificate / Protocol", "TLS certificate or protocol handshake failed validation.", "Invalid, expired, self-signed, or weak TLS configuration detected.", "Renew your TLS certificate from a trusted CA (e.g. Let's Encrypt), include all hostnames in SAN, and disable TLS 1.0/1.1.", `ssl_protocols TLSv1.2 TLSv1.3;\nssl_prefer_server_ciphers off;`, "nginx");
+    }
+    else if (!secHeaders.metrics.hasHsts) {
+        pushFix("Security", "Strict-Transport-Security Header", "Missing HSTS header on HTTPS site.", "Strict-Transport-Security response header was absent.", "Enable HSTS with at least 1 year max-age.", `Strict-Transport-Security: max-age=31536000; includeSubDomains`, "http");
+    }
+    if (!secHeaders.metrics.hasCsp || !secHeaders.metrics.cspStrict) {
+        pushFix("Security", "Content-Security-Policy Header", "Missing or weak Content-Security-Policy header.", "CSP absent or allows unsafe directives.", "Deploy a restrictive Content-Security-Policy using nonces or hashes.", `Content-Security-Policy: default-src 'self'; script-src 'self' 'nonce-RANDOM'; object-src 'none'; base-uri 'self'; frame-ancestors 'self'`, "http");
+    }
+    if (!secHeaders.metrics.hasNosniff) {
+        pushFix("Security", "X-Content-Type-Options Header", "Missing X-Content-Type-Options: nosniff header.", "X-Content-Type-Options header was absent or malformed.", "Send X-Content-Type-Options: nosniff on all responses.", `X-Content-Type-Options: nosniff`, "http");
+    }
+    if (extra?.cookieIssues && extra.cookieIssues.length > 0) {
+        pushFix("Security", "Set-Cookie Attributes", "Insecure cookie attributes detected.", extra.cookieIssues.join("; "), "Add Secure, HttpOnly (for session cookies), and SameSite=Lax or Strict to cookies.", `Set-Cookie: session=...; Path=/; Secure; HttpOnly; SameSite=Lax`, "http");
+    }
+    if (extra?.xRobotsNoindex) {
+        pushFix("SEO", "X-Robots-Tag / Meta Robots", "Page is blocked from search indexing (noindex).", "noindex or none directive detected in X-Robots-Tag or meta robots.", "Remove the noindex directive if this page should appear in search engine results.", `X-Robots-Tag: index, follow`, "http");
+    }
+    if (htmlAnalysis.titleLength === 0 && !htmlAnalysis.isJsRenderedShell) {
+        pushFix("SEO", "<head> <title>", "Page is missing a <title> tag.", "No non-empty <title> element found.", "Add a descriptive, unique <title> (30–60 characters).", `<title>Primary Topic & Brand Name</title>`, "html");
+    }
+    if (htmlAnalysis.metaDescriptionLength === 0 && !htmlAnalysis.isJsRenderedShell) {
+        pushFix("SEO", '<meta name="description">', "Page is missing a meta description.", 'No <meta name="description"> with non-empty content found.', "Add a clear, compelling meta description (120–160 characters).", `<meta name="description" content="Concise summary of what this page offers and why visitors should click.">`, "html");
+    }
+    if (htmlAnalysis.h1Count === 0 && !htmlAnalysis.isJsRenderedShell) {
+        pushFix("SEO", "<h1>", "Page has no <h1> heading.", "0 <h1> elements found in DOM.", "Add a single descriptive <h1> heading matching the page's main topic.", `<h1>Clear, Descriptive Page Heading</h1>`, "html");
+    }
+    if (htmlAnalysis.imagesMissingAlt > 0) {
+        pushFix("Accessibility", "<img> alt attributes", `${htmlAnalysis.imagesMissingAlt} image(s) are missing an alt attribute.`, `${htmlAnalysis.imagesMissingAlt} of ${htmlAnalysis.totalImages} image/map elements lack an alt attribute.`, 'Add descriptive alt text to informative images and empty alt="" to decorative images.', `<img src="/hero.webp" alt="Product dashboard overview">`, "html");
+    }
+    if (htmlAnalysis.formFieldsUnlabeled > 0) {
+        pushFix("Accessibility", "Form controls", `${htmlAnalysis.formFieldsUnlabeled} form field(s) are missing accessible labels.`, `${htmlAnalysis.formFieldsUnlabeled} of ${htmlAnalysis.formFieldsTotal} form inputs/selects/textareas lack a <label> or aria-label.`, 'Associate every input, select, and textarea with a <label for="..."> or aria-label.', `<label for="email">Email address</label>\n<input id="email" name="email" type="email">`, "html");
+    }
+    return fixes.slice(0, 8);
 }
-const MAX_URL_LENGTH = 2048;
-const OVERALL_AUDIT_TIMEOUT_MS = 30000;
-// Deep crawl mode runs a real multi-hop request queue (site-crawl-deep.ts),
-// which needs more wall-clock room than the shared 30s budget every other
-// module races against — bumped for deep-mode requests only. The CLI has
-// no serverless maxDuration ceiling (it runs on the user's own machine),
-// but these constants are still kept in sync with the web app's copy
-// (lib/analyze.ts) rather than opening them up further, so behavior is
-// consistent whichever surface someone runs an audit from.
-const DEEP_OVERALL_AUDIT_TIMEOUT_MS = 60000;
-// A competitor comparison audits a second full site sequentially after
-// the primary one finishes (see the `competitor` block in
-// runAuditInner) — genuinely closer to two audits' worth of work than
-// one, so the default 30s budget was too tight for it in practice
-// (auditOne's own internal try/catch silently drops the competitor
-// result on timeout rather than failing the whole request, which made
-// this look like an intermittent bug rather than what it actually was:
-// not enough time budgeted for the extra work).
-const COMPETITOR_OVERALL_AUDIT_TIMEOUT_MS = 60000;
-const COMPETITOR_DEEP_OVERALL_AUDIT_TIMEOUT_MS = 75000;
-// A real-browser PageSpeed Insights (Lighthouse) pass runs IN PARALLEL
-// with the rest of the primary audit, not after it — but PSI's own
-// internal timeout (pagespeed.ts) is 75s on its own, which this matrix
-// previously didn't budget for at all. That's the confirmed root cause
-// of "deep crawl + Lighthouse" (and, less visibly, PSI on its own)
-// reliably hitting the generic overall-timeout message: the shared
-// ceiling was smaller than PSI's own allowed runtime. Kept in sync
-// with lib/analyze.ts's numbers even though the CLI has no maxDuration
-// cap of its own to respect.
-const PSI_OVERALL_AUDIT_TIMEOUT_MS = 82000;
-const DEEP_PSI_OVERALL_AUDIT_TIMEOUT_MS = 85000;
-const COMPETITOR_PSI_OVERALL_AUDIT_TIMEOUT_MS = 88000;
-const COMPETITOR_DEEP_PSI_OVERALL_AUDIT_TIMEOUT_MS = 88000;
-// Max crawl mode — the most demanding option. 50 pages, 5 hops, 80s
-// crawl budget, 2 retries. Timeouts sized for the worst case while
-// staying under the route's maxDuration=300 (background job path).
-const MAX_OVERALL_AUDIT_TIMEOUT_MS = 90000;
-const COMPETITOR_MAX_OVERALL_AUDIT_TIMEOUT_MS = 105000;
-const MAX_PSI_OVERALL_AUDIT_TIMEOUT_MS = 115000;
-const COMPETITOR_MAX_PSI_OVERALL_AUDIT_TIMEOUT_MS = 120000;
-// Ultra crawl mode — pushes past normal auditing limits. 100 pages, 8 hops,
-// 120s crawl budget, 3 retries. Timeouts sized for the absolute worst case.
-const ULTRA_OVERALL_AUDIT_TIMEOUT_MS = 150000;
-const COMPETITOR_ULTRA_OVERALL_AUDIT_TIMEOUT_MS = 165000;
-const ULTRA_PSI_OVERALL_AUDIT_TIMEOUT_MS = 175000;
-const COMPETITOR_ULTRA_PSI_OVERALL_AUDIT_TIMEOUT_MS = 180000;
 function withOverallTimeout(promise, ms, message) {
     let timer;
     const timeout = new Promise((_, reject) => {
@@ -1551,233 +1215,285 @@ function withOverallTimeout(promise, ms, message) {
     });
     return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
-async function runAudit(rawUrl, competitorRawUrl, options = {}) {
-    if (!rawUrl || !rawUrl.trim()) {
-        throw new Error("A URL is required.");
+function siteTypeLabel(t) {
+    switch (t) {
+        case "saas": return "SaaS / Web Application";
+        case "ecommerce": return "E-Commerce Store";
+        case "blog": return "Blog / Editorial Publication";
+        case "docs": return "Documentation / Knowledge Base";
+        case "portfolio": return "Portfolio / Personal Site";
+        case "marketing": return "Marketing / Business Website";
+        default: return "General Website";
     }
-    if (rawUrl.length > MAX_URL_LENGTH) {
-        throw new Error("That URL is too long.");
-    }
-    if (competitorRawUrl && competitorRawUrl.length > MAX_URL_LENGTH) {
-        throw new Error("The competitor URL is too long.");
-    }
-    const crawlMode = options.crawlMode ?? "fast";
-    const isDeep = crawlMode === "deep";
-    const isMax = crawlMode === "max";
-    const isUltra = crawlMode === "ultra";
-    const hasCompetitor = !!(competitorRawUrl && competitorRawUrl.trim());
-    const wantsPsi = !!options.includePageSpeed;
-    const timeoutMs = hasCompetitor && isUltra && wantsPsi
-        ? COMPETITOR_ULTRA_PSI_OVERALL_AUDIT_TIMEOUT_MS
-        : isUltra && wantsPsi
-            ? ULTRA_PSI_OVERALL_AUDIT_TIMEOUT_MS
-            : hasCompetitor && isUltra
-                ? COMPETITOR_ULTRA_OVERALL_AUDIT_TIMEOUT_MS
-                : hasCompetitor && isMax && wantsPsi
-                    ? COMPETITOR_MAX_PSI_OVERALL_AUDIT_TIMEOUT_MS
-                    : isMax && wantsPsi
-                        ? MAX_PSI_OVERALL_AUDIT_TIMEOUT_MS
-                        : hasCompetitor && isMax
-                            ? COMPETITOR_MAX_OVERALL_AUDIT_TIMEOUT_MS
-                            : hasCompetitor && isDeep && wantsPsi
-                                ? COMPETITOR_DEEP_PSI_OVERALL_AUDIT_TIMEOUT_MS
-                                : isDeep && wantsPsi
-                                    ? DEEP_PSI_OVERALL_AUDIT_TIMEOUT_MS
-                                    : hasCompetitor && wantsPsi
-                                        ? COMPETITOR_PSI_OVERALL_AUDIT_TIMEOUT_MS
-                                        : hasCompetitor && isDeep
-                                            ? COMPETITOR_DEEP_OVERALL_AUDIT_TIMEOUT_MS
-                                            : wantsPsi
-                                                ? PSI_OVERALL_AUDIT_TIMEOUT_MS
-                                                : isUltra
-                                                    ? ULTRA_OVERALL_AUDIT_TIMEOUT_MS
-                                                    : isMax
-                                                        ? MAX_OVERALL_AUDIT_TIMEOUT_MS
-                                                        : isDeep
-                                                            ? DEEP_OVERALL_AUDIT_TIMEOUT_MS
-                                                            : hasCompetitor
-                                                                ? COMPETITOR_OVERALL_AUDIT_TIMEOUT_MS
-                                                                : OVERALL_AUDIT_TIMEOUT_MS;
-    return withOverallTimeout(runAuditInner(rawUrl, competitorRawUrl, options), timeoutMs, "This audit took too long overall and was stopped. Please try again — some sites are slower to fully analyze than others.");
 }
-async function runAuditInner(rawUrl, competitorRawUrl, options) {
+function buildVerdictAndPromo(host, overall, categories, includePromo) {
+    const sorted = [...categories].sort((a, b) => a.score - b.score);
+    const weakest = sorted[0]?.label ?? "Technical Health";
+    const strongest = sorted[sorted.length - 1]?.label ?? "Overall Structure";
+    const verdict = overall >= 8.5
+        ? `${host} is in strong shape (${overall.toFixed(1)}/10), led by ${strongest.toLowerCase()} with minor room to polish ${weakest.toLowerCase()}.`
+        : overall >= 6.5
+            ? `${host} has a solid foundation (${overall.toFixed(1)}/10), with the clearest gains available in ${weakest.toLowerCase()}.`
+            : overall >= 4.5
+                ? `${host} needs focused improvements (${overall.toFixed(1)}/10) — start with ${weakest.toLowerCase()} to raise trust and visibility.`
+                : `${host} has critical gaps (${overall.toFixed(1)}/10) that should be addressed immediately, starting with ${weakest.toLowerCase()}.`;
+    const xPost = includePromo
+        ? `Just ran a full technical, SEO, and security audit on ${host} with @Audityxe — scored ${overall.toFixed(1)}/10 across messaging, UI/UX, CRO, SEO, brand, and security. Top improvement area: ${weakest}. #webperf #seo #websecurity`
+        : "";
+    const linkedinPost = includePromo
+        ? `Website audit snapshot for ${host}: ${overall.toFixed(1)}/10 overall. Strongest area: ${strongest}. Highest-leverage opportunity: ${weakest}. Every finding is verified directly against live HTTP responses, HTML DOM, TLS, and DNS records.`
+        : "";
+    const banner = {
+        headline: overall >= 8 ? "Built to perform." : overall >= 6 ? "Solid foundation. Clear upside." : "High-impact fixes ahead.",
+        tagline: `${host} scored ${overall.toFixed(1)}/10 — sharpen ${weakest.toLowerCase()} to level up.`,
+        accentWord: overall >= 8 ? "perform." : overall >= 6 ? "upside." : "fixes",
+        layout: "centered-badge",
+    };
+    return { verdict, xPost, linkedinPost, banner };
+}
+async function runAudit(rawUrl, competitorRawUrl, options = {}) {
+    if (!rawUrl || !rawUrl.trim())
+        throw new Error("A URL is required.");
+    if (rawUrl.length > MAX_URL_LENGTH)
+        throw new Error("That URL is too long.");
+    if (competitorRawUrl && competitorRawUrl.length > MAX_URL_LENGTH)
+        throw new Error("The competitor URL is too long.");
     const includePromo = options.includePromo ?? true;
     const includePageSpeed = options.includePageSpeed ?? true;
-    // Swallow reporter errors — a broken progress sink must never fail an
-    // actual audit; it's a nice-to-have side channel, not load-bearing.
+    const crawlMode = (0, audit_modes_1.resolveAuditMode)(options.crawlMode);
     const report = (step) => {
         try {
             options.onProgress?.(step);
         }
         catch {
-            /* progress reporting is best-effort only */
+            /* ignore */
         }
     };
-    report("Fetching the target page and reading its response headers…");
-    const primary = await auditOne(rawUrl);
-    report(`Page fetched (${primary.signals.security.responseTimeMs}ms) — extracting HTML structure, headings, and metadata…`);
-    const deepSignals = (0, deep_signals_1.extractDeepSignals)(primary.html, primary.signals.security.serverHeaderValue, primary.signals.security.xRobotsTagValue);
-    const fixes = buildFixes(primary.signals, primary.categories, deepSignals);
-    report("Structure parsed — classifying site type and queuing the deep-check batch (SEO, security, DNS, accessibility, and more)…");
-    // Classified synchronously from signals already on hand — no extra
-    // network calls — then used to make the legal/trust page check below
-    // context-aware instead of a single fixed checklist for every site.
-    const siteContext = (0, site_context_1.classifySiteContext)(primary.html, primary.signals, deepSignals);
-    const sortedByScore = [...primary.categories].sort((a, b) => a.score - b.score);
-    const weakestLabel = sortedByScore[0]?.label ?? "Technical & Metadata Health";
-    const strongestLabel = sortedByScore[sortedByScore.length - 1]?.label ?? weakestLabel;
-    const [verdictCopy, promoCopy, bannerDesign, brokenLinks, imageSample, adsTxt, ogImage, pageSpeed, crux, emailAuth, serverHardening, dnsSecurity, sourceMapExposure, securityTxt, faviconManifest, assetWeights, legalPages, siteCrawl, cookieFlags, redirectChain] = await Promise.all([
-        generateVerdictWithGemini(primary.host, primary.overall, primary.categories, weakestLabel),
-        includePromo
-            ? generatePromoWithGemini(primary.host, primary.overall, primary.categories, strongestLabel, weakestLabel, options.byok)
-            : Promise.resolve(null),
-        includePromo
-            ? generateBannerDesign(primary.host, primary.overall, primary.categories, options.byok)
-            : Promise.resolve(null),
-        (0, network_checks_1.checkBrokenLinks)(primary.html, primary.finalUrl).then((r) => {
-            report(`Checked ${r.checked} internal link(s) for breakage…`);
-            return r;
-        }),
-        (0, network_checks_1.checkImageSample)(primary.html, primary.finalUrl),
-        (0, network_checks_1.checkAdsTxt)(primary.origin),
-        (0, network_checks_1.checkOgImage)(deepSignals.socialMeta.ogImageUrl, primary.finalUrl),
-        includePageSpeed
-            ? (0, pagespeed_1.fetchPageSpeedInsights)(primary.finalUrl, options.psiByokKey).then((r) => {
-                report(r.attempted ? "Real-browser Lighthouse pass complete." : "Lighthouse pass skipped (not requested or not available).");
-                return r;
-            })
-            : Promise.resolve(pagespeed_1.EMPTY_PAGESPEED_SUMMARY),
-        // Independent of includePageSpeed/confirmPageSpeed on purpose — CrUX
-        // is a separate, much cheaper Google API (a single fast lookup, not
-        // a full Lighthouse run) and reuses the same BYOK/shared key. It
-        // degrades to a clean "not configured" or "no data" result on its
-        // own, same as PSI, so there's no hard dependency being added here.
-        (0, crux_1.fetchCruxSummary)(primary.finalUrl, options.cruxByokKey ?? options.psiByokKey),
-        (0, dns_email_auth_1.checkEmailAuthDns)(new URL(primary.finalUrl).hostname).then((r) => {
-            report("Checked email-auth DNS records (SPF/DKIM/DMARC)…");
-            return r;
-        }),
-        (0, network_checks_1.checkServerHardening)(primary.origin).then((r) => {
-            report("Probed for exposed .env/.git files and dangerous HTTP methods…");
-            return r;
-        }),
-        (0, dns_security_1.checkDnsSecurity)(new URL(primary.finalUrl).hostname).then((r) => {
-            report("Checked CAA records, DNSSEC signing, and subdomain-takeover risk…");
-            return r;
-        }),
-        (0, network_checks_1.checkSourceMapExposure)(primary.html, primary.finalUrl),
-        (0, network_checks_1.checkSecurityTxt)(primary.origin),
-        (0, network_checks_1.checkFaviconManifest)(primary.origin, primary.html, primary.finalUrl),
-        (0, network_checks_1.checkAssetWeights)(primary.html, primary.finalUrl),
-        (0, legal_pages_1.checkLegalPages)(primary.html, primary.origin, primary.finalUrl, siteContext),
-        options.crawlMode === "ultra"
-            ? Promise.resolve().then(() => __importStar(require("./site-crawl-max"))).then((m) => m.crawlSiteMax(primary.html, primary.finalUrl)).then((r) => {
-                report("Ultra-coverage crawl complete.");
-                return r;
-            })
-            : options.crawlMode === "max"
-                ? Promise.resolve().then(() => __importStar(require("./site-crawl-max"))).then((m) => m.crawlSiteMax(primary.html, primary.finalUrl)).then((r) => {
-                    report("Max-coverage crawl complete.");
-                    return r;
-                })
-                : options.crawlMode === "deep"
-                    ? Promise.resolve().then(() => __importStar(require("./site-crawl-deep"))).then((m) => m.crawlSiteDeep(primary.html, primary.finalUrl)).then((r) => {
-                        report("Deep multi-hop crawl complete.");
-                        return r;
-                    })
-                    : (0, site_crawl_1.crawlSite)(primary.html, primary.finalUrl),
-        (0, network_checks_1.checkCookieFlags)(primary.origin),
-        (0, network_checks_1.checkRedirectChain)(rawUrl),
-    ]);
-    report("All checks complete — scoring modules and compiling the final report…");
-    const modules = (0, audit_modules_1.buildAuditModules)({
-        signals: primary.signals,
-        deep: deepSignals,
-        brokenLinks,
-        imageSample,
-        adsTxt,
-        ogImage,
-        pageSpeed,
-        crux,
-        tlsCert: primary.tlsCert,
-        emailAuth,
-        serverHardening,
-        dnsSecurity,
-        sourceMapExposure,
-        securityTxt,
-        faviconManifest,
-        assetWeights,
-        legalPages,
-        siteContext,
-        siteCrawl,
-        cookieFlags,
-        redirectChain,
-    });
-    // buildLighthouseModule returns null only when no real-browser pass
-    // was requested at all (locked plan, or the toggle was off). When one
-    // WAS requested but failed (bad BYOK key, quota, timeout, PSI
-    // outage), it still returns a module — with the real failure reason
-    // as a finding — rather than silently vanishing, which previously
-    // made a broken API key indistinguishable from Lighthouse never
-    // having run.
-    const lighthouseModule = (0, audit_modules_1.buildLighthouseModule)(pageSpeed);
-    if (lighthouseModule)
-        modules.push(lighthouseModule);
-    // Unlike Lighthouse above, this runs — and is shown — for every
-    // plan, every time: it's not gated behind confirmPageSpeed/Pro, and
-    // returns null only when the operator hasn't configured a CrUX/PSI
-    // key on this deployment at all (see buildCruxModule).
-    const cruxModule = (0, audit_modules_1.buildCruxModule)(crux);
-    if (cruxModule)
-        modules.push(cruxModule);
-    const verdict = verdictCopy?.verdict || verdictFor(primary.overall, primary.host, weakestLabel);
-    const { xPost, linkedinPost } = promoCopy || buildPromo(primary.host, primary.overall, weakestLabel);
-    const banner = bannerDesign ?? defaultBannerDesign(primary.host, primary.overall);
-    let competitor;
-    if (competitorRawUrl && competitorRawUrl.trim()) {
-        try {
-            const comp = await auditOne(competitorRawUrl);
-            const summary = [];
-            primary.categories.forEach((c, i) => {
-                const diff = c.score - comp.categories[i].score;
-                if (Math.abs(diff) >= 0.4) {
-                    summary.push(diff > 0
-                        ? `You win on ${c.label} (+${diff.toFixed(1)})`
-                        : `${comp.host} wins on ${c.label} (${diff.toFixed(1)})`);
-                }
+    const auditTarget = async (targetRawUrl) => {
+        const normalizedUrl = normalizeAuditUrl(targetRawUrl, { allowLocal: options.allowLocal });
+        const parsed = new URL(normalizedUrl);
+        const host = parsed.host;
+        const origin = parsed.origin;
+        const allowLocal = options.allowLocal ?? false;
+        report(`Fetching ${host} and reading HTTP headers & redirect chain…`);
+        const snapshot = await fetchPageSnapshot(normalizedUrl, 12000, allowLocal);
+        if (snapshot.error && snapshot.statusCode === 0) {
+            throw new Error(`Failed to fetch ${host}: ${snapshot.error}`);
+        }
+        const html = snapshot.html;
+        const finalParsed = new URL(snapshot.finalUrl);
+        const finalHost = finalParsed.hostname;
+        const isHomepage = finalParsed.pathname === "/" || finalParsed.pathname === "";
+        report(`Page fetched (${snapshot.ttfbMs}ms TTFB) — running security, TLS, DNS, SEO, and DOM audits…`);
+        const htmlAnalysis = analyzeHtmlStructureAndContent(html, snapshot.headers["x-robots-tag"] || null);
+        const siteContextPrelim = (0, site_context_1.detectSiteContext)(snapshot.finalUrl, html, isHomepage);
+        const robotsTxtPromise = (async () => {
+            try {
+                const r = await (0, url_safety_1.fetchSafe)(`${origin}/robots.txt`, { method: "GET", timeoutMs: 4000, allowLocal });
+                if (!r.ok)
+                    return null;
+                const ct = (r.headers.get("content-type") || "").toLowerCase();
+                const txt = await r.text().catch(() => "");
+                if (ct.includes("text/html") && !/user-agent\s*:/i.test(txt))
+                    return null;
+                if (/<html[\s>]|<!doctype html/i.test(txt) && !/user-agent\s*:/i.test(txt))
+                    return null;
+                return txt;
+            }
+            catch {
+                return null;
+            }
+        })();
+        const [corsProbe, legalPresence, tlsRes, dnsSecRes, emailAuthRes, pageSpeed, crux, securityBundle, technicalBundle, robotsTxt,] = await Promise.all([
+            probeActiveCors(snapshot.finalUrl, 4000, allowLocal),
+            (0, legal_pages_1.probeLegalPages)(snapshot.finalUrl, html, allowLocal),
+            (0, audit_modules_1.buildTlsModule)(snapshot.finalUrl, finalHost),
+            (0, audit_modules_1.buildDnsSecurityModule)(finalHost),
+            (0, audit_modules_1.buildEmailAuthModule)(finalHost),
+            includePageSpeed
+                ? (0, pagespeed_1.fetchPageSpeedInsights)(snapshot.finalUrl, options.psiByokKey)
+                : Promise.resolve({ ...pagespeed_1.EMPTY_PAGESPEED_SUMMARY, attempted: false }),
+            (0, crux_1.fetchCruxSummary)(snapshot.finalUrl, options.cruxByokKey ?? options.psiByokKey),
+            (0, audit_modules_1.buildSecurityModule)(snapshot, siteContextPrelim, undefined, allowLocal),
+            (0, audit_modules_1.buildTechnicalAndSeoModules)(snapshot.finalUrl, html, htmlAnalysis, crawlMode, allowLocal),
+            robotsTxtPromise,
+        ]);
+        const { module: siteContextMod, context: siteContext } = (0, audit_modules_1.buildSiteContextModule)(snapshot.finalUrl, html, isHomepage, legalPresence);
+        const { modules: deepModules, robotsAiCrawlers } = (0, audit_modules_1.buildDeepSignalModules)(html, snapshot.finalUrl, snapshot.headers, robotsTxt, technicalBundle.auxiliary);
+        const pageSpeedMod = includePageSpeed && pageSpeed.attempted ? (0, audit_modules_1.buildPageSpeedModule)(pageSpeed) : null;
+        const cruxMod = (0, audit_modules_1.buildCruxModule)(crux);
+        const modules = [
+            securityBundle.module,
+            tlsRes.module,
+            dnsSecRes.module,
+            emailAuthRes.module,
+            siteContextMod,
+            ...technicalBundle.modules,
+            ...deepModules,
+        ];
+        if (pageSpeedMod)
+            modules.push(pageSpeedMod);
+        if (cruxMod)
+            modules.push(cruxMod);
+        const aeoBlockedCount = robotsAiCrawlers.blockedCrawlers.length;
+        const { categories, overall } = deriveCategoriesAndOverall({
+            snapshot,
+            htmlAnalysis: securityBundle.htmlAnalysis,
+            secHeaders: securityBundle.secHeaders,
+            siteContext,
+            modules,
+            aeoBlockedCount,
+            lighthousePerfScore: pageSpeed.fetched ? pageSpeed.performanceScore : null,
+            lighthouseA11yScore: pageSpeed.fetched ? pageSpeed.accessibilityScore : null,
+            lighthouseSeoScore: pageSpeed.fetched ? pageSpeed.seoScore : null,
+            lighthouseDesktopPerfScore: pageSpeed.fetched ? pageSpeed.desktopPerformanceScore ?? null : null,
+        });
+        const baseFixes = buildFixesFromSnapshot(snapshot, securityBundle.htmlAnalysis, securityBundle.secHeaders, {
+            tlsFailed: tlsRes.module.status === "critical" || tlsRes.module.status === "warning",
+            cookieIssues: securityBundle.cookieIssues,
+            xRobotsNoindex: securityBundle.htmlAnalysis.isNoindex,
+        });
+        const extraFixes = [];
+        if (dnsSecRes.dnsSec.possibleDanglingCname) {
+            extraFixes.push({
+                id: "fix-dns-takeover",
+                category: "Security",
+                target: "DNS CNAME Record",
+                problem: "Dangling CNAME / unclaimed subdomain takeover risk.",
+                evidence: dnsSecRes.dnsSec.cnameChain.join(" -> "),
+                fix: "Remove the dangling CNAME record or claim the referenced hosting resource.",
+                snippet: `; Remove dangling CNAME for ${finalHost}`,
+                language: "dns",
             });
-            competitor = {
-                url: comp.host,
-                overall: comp.overall,
-                categories: comp.categories,
-                summary,
-            };
         }
-        catch {
-            // Competitor fetch failed — primary audit still returns successfully.
+        if (!emailAuthRes.emailAuth.isPlatformSubdomain && (!emailAuthRes.emailAuth.hasDmarc || emailAuthRes.emailAuth.dmarcPolicy === "none")) {
+            extraFixes.push({
+                id: "fix-email-dmarc",
+                category: "Security",
+                target: `_dmarc.${emailAuthRes.emailAuth.checkedDomain}`,
+                problem: !emailAuthRes.emailAuth.hasDmarc ? "Missing DMARC email authentication record." : "DMARC policy is monitoring-only (p=none).",
+                evidence: emailAuthRes.emailAuth.dmarcRecord || `No _dmarc.${emailAuthRes.emailAuth.checkedDomain} record`,
+                fix: "Publish an enforced DMARC TXT record to prevent domain spoofing.",
+                snippet: `v=DMARC1; p=quarantine; rua=mailto:dmarc@${emailAuthRes.emailAuth.checkedDomain}; pct=100`,
+                language: "dns",
+            });
         }
-    }
-    return {
-        url: primary.host,
-        overall: primary.overall,
-        verdict,
-        categories: primary.categories,
-        fixes,
-        crawlMode: options.crawlMode ?? "fast",
-        xPost,
-        linkedinPost,
-        siteContext,
-        scoringMethodology: `Overall (${primary.overall}/10) is the unweighted average of the ${primary.categories.length} category scores below — every category counts equally. ` +
-            `Each category score is itself derived from that category's audit module findings: every "fail" or "warn" subtracts a fraction of that module's score based on its severity (critical > high > medium > low; warn counts at half the weight of an equivalent fail), then the module's status (good/warning/critical) is set from severity alone so the two can never contradict — a module flagged "critical" cannot also show a near-perfect score, and vice versa. ` +
-            `Scoring is intentionally strict: a single high-severity finding alongside any other issue is enough to escalate a module to "critical", critical/warning modules are score-capped so they can never read as "mostly fine", and several category scores carry hard ceilings for the failures that make the rest of their checklist moot (no HTTPS, robots.txt disallowing every crawler, no responsive viewport, an HTTPS\u2192HTTP downgrade, zero calls-to-action).`,
-        banner,
-        modules,
-        pageSpeed,
-        crux,
-        promoLocked: !includePromo,
-        promoLockReason: !includePromo ? options.promoLockReason ?? "plan" : promoCopy ? undefined : "byok_failed",
-        pageSpeedLocked: !includePageSpeed,
-        pageSpeedLockReason: !includePageSpeed ? options.pageSpeedLockReason ?? "not_confirmed" : undefined,
-        competitor,
+        const fixes = [...baseFixes, ...extraFixes].slice(0, 8);
+        const promo = buildVerdictAndPromo(host, overall, categories, includePromo);
+        if (includePromo && options.byok) {
+            try {
+                const aiPromo = await (0, ai_1.generateJsonForTask)("PROMO", `Write concise, accurate, non-hype promotional copy for auditing ${host} which scored ${overall}/10 across categories: ${categories.map((c) => `${c.label}: ${c.score}`).join(", ")}. Return JSON with keys xPost, linkedinPost, headline, tagline, accentWord.`, { byok: options.byok, temperature: 0.7, timeoutMs: 12000 });
+                if (aiPromo) {
+                    if (aiPromo.xPost)
+                        promo.xPost = aiPromo.xPost;
+                    if (aiPromo.linkedinPost)
+                        promo.linkedinPost = aiPromo.linkedinPost;
+                    if (aiPromo.headline)
+                        promo.banner.headline = aiPromo.headline;
+                    if (aiPromo.tagline)
+                        promo.banner.tagline = aiPromo.tagline;
+                    if (aiPromo.accentWord)
+                        promo.banner.accentWord = aiPromo.accentWord;
+                }
+            }
+            catch {
+                /* deterministic fallback preserved */
+            }
+        }
+        const siteContextReasons = [];
+        if (siteContext.isCommercial)
+            siteContextReasons.push("Commercial/pricing signals detected");
+        if (siteContext.isLoginPage)
+            siteContextReasons.push("Authentication form detected");
+        if (siteContext.isBlogOrContent)
+            siteContextReasons.push("Article/content structure detected");
+        if (siteContext.hasTrackingScripts)
+            siteContextReasons.push("Analytics/tracking scripts detected");
+        if (siteContextReasons.length === 0)
+            siteContextReasons.push(`Classified as ${siteContext.siteType} (${siteContext.siteTypeConfidence} confidence)`);
+        const result = {
+            url: host,
+            overall,
+            verdict: promo.verdict,
+            categories,
+            fixes,
+            crawlMode,
+            xPost: promo.xPost,
+            linkedinPost: promo.linkedinPost,
+            siteContext: {
+                siteType: siteContext.siteType,
+                label: siteTypeLabel(siteContext.siteType),
+                reasons: siteContextReasons,
+                confidence: siteContext.siteTypeConfidence,
+            },
+            scoringMethodology: `Overall (${overall.toFixed(1)}/10) is the average of the 6 category scores (0–10 scale), directly incorporating deep-audit module findings (security posture, TLS, DNS, email auth, accessibility, SEO, crawl health, and Lighthouse when enabled). ` +
+                `Module scores apply severity-weighted deductions (critical > high > medium > low); unverifiable checks (such as DNS timeouts or blocked probes) are excluded from penalties rather than reported as confirmed failures, and any confirmed critical security exposure caps the overall score at 5.0.`,
+            banner: promo.banner,
+            modules,
+            pageSpeed,
+            crux,
+            promoLocked: !includePromo,
+            promoLockReason: !includePromo ? options.promoLockReason ?? "plan" : undefined,
+            pageSpeedLocked: !includePageSpeed,
+            pageSpeedLockReason: !includePageSpeed ? options.pageSpeedLockReason ?? "not_confirmed" : undefined,
+        };
+        return { result, host, origin, categories };
     };
+    const hasCompetitor = !!(competitorRawUrl && competitorRawUrl.trim());
+    const wantsPsi = !!options.includePageSpeed;
+    const modeTimeouts = {
+        fast: { base: 30000, comp: 60000, psi: 82000, compPsi: 88000 },
+        deep: { base: 60000, comp: 75000, psi: 85000, compPsi: 88000 },
+        max: { base: 90000, comp: 105000, psi: 115000, compPsi: 120000 },
+        ultra: { base: 150000, comp: 165000, psi: 175000, compPsi: 180000 },
+    }[crawlMode];
+    const overallTimeoutMs = hasCompetitor && wantsPsi
+        ? modeTimeouts.compPsi
+        : wantsPsi
+            ? modeTimeouts.psi
+            : hasCompetitor
+                ? modeTimeouts.comp
+                : modeTimeouts.base;
+    return withOverallTimeout((async () => {
+        const primary = await auditTarget(rawUrl);
+        let competitor = undefined;
+        if (competitorRawUrl && competitorRawUrl.trim()) {
+            try {
+                report(`Auditing competitor ${competitorRawUrl}…`);
+                const comp = await auditTarget(competitorRawUrl);
+                const summary = [];
+                primary.categories.forEach((c) => {
+                    const other = comp.categories.find((cc) => cc.key === c.key);
+                    if (!other)
+                        return;
+                    const diff = Math.round((c.score - other.score) * 10) / 10;
+                    if (Math.abs(diff) >= 0.4) {
+                        summary.push(diff > 0
+                            ? `You win on ${c.label} (+${diff.toFixed(1)})`
+                            : `${comp.host} wins on ${c.label} (${diff.toFixed(1)})`);
+                    }
+                });
+                competitor = {
+                    url: comp.host,
+                    overall: comp.result.overall,
+                    categories: comp.categories,
+                    summary,
+                    error: null,
+                };
+            }
+            catch (err) {
+                competitor = {
+                    url: competitorRawUrl.trim(),
+                    overall: 0,
+                    categories: [],
+                    summary: [],
+                    error: err instanceof Error ? err.message : "Failed to audit competitor URL.",
+                };
+            }
+        }
+        return {
+            ...primary.result,
+            competitor,
+        };
+    })(), overallTimeoutMs, "This audit took too long overall and was stopped. Please try again — some sites are slower to fully analyze than others.");
 }

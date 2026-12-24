@@ -32,7 +32,7 @@ export interface BannerDesign {
 
 export interface AuditModuleFinding {
   label: string;
-  status: "pass" | "warn" | "fail";
+  status: "pass" | "warn" | "warning" | "fail";
   /** How much this specific finding matters, independent of the module's
    * aggregate score. A "fail" isn't automatically alarming — a missing
    * canonical tag and an exposed .env file are both "fail" but very
@@ -60,6 +60,25 @@ export interface AuditModuleFinding {
   unverifiable?: boolean;
 }
 
+export type CheckFinding = AuditModuleFinding;
+export type CheckResult = AuditModuleFinding;
+
+export interface BrokenLinkFinding extends AuditModuleFinding {
+  url?: string;
+  statusCode?: number | null;
+}
+
+export interface ImageCheckFinding {
+  label?: string;
+  status?: "pass" | "warn" | "warning" | "fail";
+  detail: string;
+  src?: string;
+  url?: string;
+  alt?: string;
+  issue?: string;
+  sizeBytes?: number;
+}
+
 export interface AuditModule {
   id: string;
   label: string;
@@ -80,12 +99,17 @@ export interface CruxMetric {
   unit: "ms" | "score";
   p75: number;
   verdict: "good" | "needs-improvement" | "poor";
+  rating?: "good" | "needs-improvement" | "poor";
 }
 
 export interface CruxSummary {
   available: boolean;
   reason: "not_configured" | "invalid_url" | "no_data" | "not_enabled" | "request_failed" | null;
   origin: string | null;
+  /** Exact URL queried when page-level CrUX data was available, or null when origin-level. */
+  url?: string | null;
+  /** Scope of the returned CrUX record ("url" or "origin"), when available. */
+  scope?: "url" | "origin" | null;
   collectionPeriod: { firstDate: string | null; lastDate: string | null } | null;
   metrics: CruxMetric[];
 }
@@ -106,12 +130,19 @@ export interface PageSpeedSummary {
   accessibilityScore: number | null;
   bestPracticesScore: number | null;
   seoScore: number | null;
+  /** Optional desktop-viewport Lighthouse category scores (fetched in the
+   * same desktop PSI call already used for the desktop screenshot). */
+  desktopPerformanceScore?: number | null;
+  desktopAccessibilityScore?: number | null;
+  desktopBestPracticesScore?: number | null;
+  desktopSeoScore?: number | null;
   coreWebVitals: {
     lcpMs: number | null;
     clsScore: number | null;
     tbtMs: number | null;
     fcpMs: number | null;
     speedIndexMs: number | null;
+    inpMs?: number | null;
   };
   topIssues: { id: string; title: string; description: string }[];
   /** Real-world (CrUX field) data from actual Chrome users, when Google
@@ -200,5 +231,6 @@ export interface AuditResult {
     overall: number;
     categories: CategoryScore[];
     summary: string[];
+    error?: string | null;
   };
 }

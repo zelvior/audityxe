@@ -1,34 +1,4 @@
-/**
- * Real-user Core Web Vitals, straight from Chrome's own telemetry —
- * distinct from, and complementary to, the Lighthouse pass in
- * pagespeed.ts. Lighthouse/PSI is *lab data*: one simulated run, on
- * Google's infrastructure, under fixed network/CPU conditions. CrUX is
- * *field data*: aggregated, anonymized measurements from real Chrome
- * users who actually visited the site, over the preceding 28 days. A
- * site can look great in one Lighthouse run and still be slow for real
- * users on real, throttled connections — CrUX is what actually
- * separates that pass from a genuinely fast experience in the wild.
- *
- * PSI's own response already embeds a version of this (see `fieldData`
- * in pagespeed.ts, extracted from PSI's `loadingExperience` field) —
- * but only when a full Lighthouse run was actually requested, which is
- * gated to Pro plans with a weekly cap (see `confirmPageSpeed` /
- * `includePageSpeed`). CrUX itself is a separate, much lighter Google
- * API — no headless Chrome run behind it, just a lookup against
- * Google's existing published dataset — so calling it directly here,
- * independent of that gate, means every plan gets real-user Core Web
- * Vitals, not just whoever spent their Lighthouse quota this week.
- *
- * Same honest posture as pagespeed.ts: CrUX is an enhancement layer,
- * never a hard dependency. Two very common, non-error outcomes:
- *   - No API key configured → skipped entirely, cleanly.
- *   - 404 "no data" → most sites simply don't have enough real Chrome
- *     traffic for Google to publish aggregated, privacy-safe field
- *     data. This is not a failure of the site or of this check; it's
- *     reported as exactly that, not as an error.
- */
-
-import { CruxSummary } from "./types";
+import { CruxMetric, CruxSummary } from "./types";
 
 const CRUX_TIMEOUT_MS = 8000;
 const CRUX_ENDPOINT = "https://chromeuxreport.googleapis.com/v1/records:queryRecord";
@@ -37,6 +7,8 @@ export const EMPTY_CRUX_SUMMARY: CruxSummary = {
   available: false,
   reason: "not_configured",
   origin: null,
+  url: null,
+  scope: null,
   collectionPeriod: null,
   metrics: [],
 };
@@ -63,10 +35,6 @@ interface CruxApiResponse {
   };
 }
 
-// CrUX's own metric keys → a stable, human id this codebase controls.
-// Thresholds are Google's own published "good" / "poor" Core Web
-// Vitals boundaries, same ones Lighthouse and Search Console use, so a
-// field-data verdict here means the same thing it would anywhere else.
 const METRIC_DEFS: {
   cruxKey: string;
   id: string;
@@ -92,6 +60,60 @@ function formatDate(d?: { year: number; month: number; day: number }): string | 
   return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`;
 }
 
+function parseCruxResponse(data: CruxApiResponse): { collectionPeriod: CruxSummary["collectionPeriod"]; metrics: CruxMetric[] } | null {
+  const rawMetrics = data.record?.metrics;
+  if (!rawMetrics) return null;
+  const metrics = METRIC_DEFS.map((def) => {
+    const raw = rawMetrics[def.cruxKey];
+    const p75 = raw?.percentiles?.p75;
+    if (typeof p75 !== "number") return null;
+    return {
+      id: def.id,
+      label: def.label,
+      unit: def.unit,
+      p75,
+      verdict: verdictFor(p75, def.good, def.poor),
+    };
+  }).filter((m): m is NonNullable<typeof m> => m !== null);
+
+  if (metrics.length === 0) return null;
+  return {
+    collectionPeriod: {
+      firstDate: formatDate(data.record?.collectionPeriod?.firstDate),
+      lastDate: formatDate(data.record?.collectionPeriod?.lastDate),
+    },
+    metrics,
+  };
+}
+
+async function queryCruxRecord(
+  keyBody: { url: string } | { origin: string },
+  apiKey: string,
+  signal: AbortSignal
+): Promise<{ status: number; data: CruxApiResponse | null; googleMessage: string }> {
+  const res = await fetch(`${CRUX_ENDPOINT}?key=${encodeURIComponent(apiKey)}`, {
+    method: "POST",
+    signal,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(keyBody),
+  });
+  if (res.status === 404) {
+    return { status: 404, data: null, googleMessage: "" };
+  }
+  if (!res.ok) {
+    let googleMessage = "";
+    try {
+      const body = await res.json();
+      googleMessage = body?.error?.message || body?.error?.status || "";
+    } catch {
+      /* ignore */
+    }
+    return { status: res.status, data: null, googleMessage };
+  }
+  const data = (await res.json()) as CruxApiResponse;
+  return { status: res.status, data, googleMessage: "" };
+}
+
 export async function fetchCruxSummary(targetUrl: string, byokApiKey?: string | null): Promise<CruxSummary> {
   const apiKey = byokApiKey || process.env.CRUX_API_KEY || process.env.PAGESPEED_API_KEY;
   if (!apiKey) {
@@ -105,86 +127,88 @@ export async function fetchCruxSummary(targetUrl: string, byokApiKey?: string | 
     return { ...EMPTY_CRUX_SUMMARY, reason: "invalid_url" };
   }
 
+  const normalizedTarget = (() => {
+    try {
+      const u = new URL(targetUrl);
+      u.hash = "";
+      return u.toString();
+    } catch {
+      return targetUrl;
+    }
+  })();
+
+  const shouldTryUrlFirst = normalizedTarget !== `${origin}/` && normalizedTarget !== origin;
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), CRUX_TIMEOUT_MS);
   try {
-    const res = await fetch(`${CRUX_ENDPOINT}?key=${encodeURIComponent(apiKey)}`, {
-      method: "POST",
-      signal: controller.signal,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ origin }),
-    });
+    // Try exact URL first when auditing a specific page (not homepage root) so
+    // fast specific pages aren't judged solely by origin-wide averages, then
+    // gracefully fall back to origin-level data on 404.
+    if (shouldTryUrlFirst) {
+      const urlRes = await queryCruxRecord({ url: normalizedTarget }, apiKey, controller.signal);
+      if (urlRes.status >= 200 && urlRes.status < 300 && urlRes.data) {
+        const parsed = parseCruxResponse(urlRes.data);
+        if (parsed) {
+          return {
+            available: true,
+            reason: null,
+            origin,
+            url: normalizedTarget,
+            scope: "url",
+            collectionPeriod: parsed.collectionPeriod,
+            metrics: parsed.metrics,
+          };
+        }
+      } else if (urlRes.status !== 404) {
+        const notEnabled = urlRes.status === 403 && /disabled|not been used|permission/i.test(urlRes.googleMessage);
+        return {
+          available: false,
+          reason: notEnabled ? "not_enabled" : "request_failed",
+          origin,
+          url: normalizedTarget,
+          scope: null,
+          collectionPeriod: null,
+          metrics: [],
+        };
+      }
+    }
+
+    const res = await queryCruxRecord({ origin }, apiKey, controller.signal);
 
     if (res.status === 404) {
-      // The documented, expected shape of "not enough real Chrome
-      // traffic to publish" — genuinely the majority outcome for
-      // small/medium sites. Not an error.
-      return { available: false, reason: "no_data", origin, collectionPeriod: null, metrics: [] };
+      return { available: false, reason: "no_data", origin, url: shouldTryUrlFirst ? normalizedTarget : null, scope: null, collectionPeriod: null, metrics: [] };
     }
-    if (!res.ok) {
-      // Surface Google's actual error rather than swallowing it into a
-      // single opaque "request_failed" — that's what made this
-      // previously undiagnosable. The one specific, verifiable, and
-      // common cause: the Chrome UX Report API is a *separate* API
-      // toggle from PageSpeed Insights on Google Cloud Console, even
-      // on the same key/project — a key that only has PSI enabled
-      // fails here with exactly this shape (403, PERMISSION_DENIED /
-      // SERVICE_DISABLED), and this is the one case worth its own
-      // reason so it's fixable instead of just "failed".
-      let googleMessage = "";
-      try {
-        const body = await res.json();
-        googleMessage = body?.error?.message || body?.error?.status || "";
-      } catch {
-        // Body wasn't JSON (or was empty) — fall through with res.status only.
-      }
-      console.error(`[crux] ${res.status} for origin ${origin}${googleMessage ? `: ${googleMessage}` : ""}`);
-      const notEnabled =
-        res.status === 403 && /disabled|not been used|permission/i.test(googleMessage);
+    if (res.status < 200 || res.status >= 300 || !res.data) {
+      console.error(`[crux] ${res.status} for origin ${origin}${res.googleMessage ? `: ${res.googleMessage}` : ""}`);
+      const notEnabled = res.status === 403 && /disabled|not been used|permission/i.test(res.googleMessage);
       return {
         available: false,
         reason: notEnabled ? "not_enabled" : "request_failed",
         origin,
+        url: shouldTryUrlFirst ? normalizedTarget : null,
+        scope: null,
         collectionPeriod: null,
         metrics: [],
       };
     }
 
-    const data: CruxApiResponse = await res.json();
-    const rawMetrics = data.record?.metrics;
-    if (!rawMetrics) {
-      return { available: false, reason: "no_data", origin, collectionPeriod: null, metrics: [] };
-    }
-
-    const metrics = METRIC_DEFS.map((def) => {
-      const raw = rawMetrics[def.cruxKey];
-      const p75 = raw?.percentiles?.p75;
-      if (typeof p75 !== "number") return null;
-      return {
-        id: def.id,
-        label: def.label,
-        unit: def.unit,
-        p75,
-        verdict: verdictFor(p75, def.good, def.poor),
-      };
-    }).filter((m): m is NonNullable<typeof m> => m !== null);
-
-    if (metrics.length === 0) {
-      return { available: false, reason: "no_data", origin, collectionPeriod: null, metrics: [] };
+    const parsed = parseCruxResponse(res.data);
+    if (!parsed) {
+      return { available: false, reason: "no_data", origin, url: shouldTryUrlFirst ? normalizedTarget : null, scope: null, collectionPeriod: null, metrics: [] };
     }
 
     return {
       available: true,
       reason: null,
       origin,
-      collectionPeriod: {
-        firstDate: formatDate(data.record?.collectionPeriod?.firstDate),
-        lastDate: formatDate(data.record?.collectionPeriod?.lastDate),
-      },
-      metrics,
+      url: shouldTryUrlFirst ? normalizedTarget : null,
+      scope: "origin",
+      collectionPeriod: parsed.collectionPeriod,
+      metrics: parsed.metrics,
     };
   } catch {
-    return { available: false, reason: "request_failed", origin, collectionPeriod: null, metrics: [] };
+    return { available: false, reason: "request_failed", origin, url: shouldTryUrlFirst ? normalizedTarget : null, scope: null, collectionPeriod: null, metrics: [] };
   } finally {
     clearTimeout(timer);
   }

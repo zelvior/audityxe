@@ -32,7 +32,7 @@ export interface BannerDesign {
 
 export interface AuditModuleFinding {
   label: string;
-  status: "pass" | "warn" | "fail";
+  status: "pass" | "warn" | "warning" | "fail";
   /** How much this specific finding matters, independent of the module's
    * aggregate score. A "fail" isn't automatically alarming — a missing
    * canonical tag and an exposed .env file are both "fail" but very
@@ -43,20 +43,40 @@ export interface AuditModuleFinding {
   /** Concrete, checkable proof behind this finding — an exact URL that
    * was fetched, an HTTP status returned, a literal count of elements
    * found, or a snippet of real markup. Every finding should be provable
-   * from this field, not just asserted in `detail`. */
-  evidence?: string;
+   * from this field, not just asserted in `detail`. `null` means no
+   * evidence was collected for this finding. */
+  evidence?: string | null;
   /** How sure we are this finding is correct. "high" = deterministic
    * check against directly observed data (an HTTP status, a literal tag
    * count). "medium"/"low" = heuristic or inferred (keyword matching,
    * classification, anything that could be a false positive/negative).
-   * Omitted = high, so existing callers keep working. */
-  confidence?: "high" | "medium" | "low";
+   * `null` means confidence was not assessed. */
+  confidence?: "high" | "medium" | "low" | null;
   /** True when the underlying check could not actually be verified
    * (a lookup timed out, errored, or was blocked) rather than genuinely
    * confirming an absence. Unverifiable findings are shown for
    * transparency but never penalize the module's score/status the way a
    * confirmed fail/warn does. */
   unverifiable?: boolean;
+}
+
+export type CheckFinding = AuditModuleFinding;
+export type CheckResult = AuditModuleFinding;
+
+export interface BrokenLinkFinding extends AuditModuleFinding {
+  url?: string;
+  statusCode?: number | null;
+}
+
+export interface ImageCheckFinding {
+  label?: string;
+  status?: "pass" | "warn" | "warning" | "fail";
+  detail: string;
+  src?: string;
+  url?: string;
+  alt?: string;
+  issue?: string;
+  sizeBytes?: number;
 }
 
 export interface AuditModule {
@@ -79,12 +99,17 @@ export interface CruxMetric {
   unit: "ms" | "score";
   p75: number;
   verdict: "good" | "needs-improvement" | "poor";
+  rating?: "good" | "needs-improvement" | "poor";
 }
 
 export interface CruxSummary {
   available: boolean;
-  reason: "not_configured" | "invalid_url" | "no_data" | "request_failed" | null;
+  reason: "not_configured" | "invalid_url" | "no_data" | "not_enabled" | "request_failed" | null;
   origin: string | null;
+  /** Exact URL queried when page-level CrUX data was available, or null when origin-level. */
+  url?: string | null;
+  /** Scope of the returned CrUX record ("url" or "origin"), when available. */
+  scope?: "url" | "origin" | null;
   collectionPeriod: { firstDate: string | null; lastDate: string | null } | null;
   metrics: CruxMetric[];
 }
@@ -105,12 +130,19 @@ export interface PageSpeedSummary {
   accessibilityScore: number | null;
   bestPracticesScore: number | null;
   seoScore: number | null;
+  /** Optional desktop-viewport Lighthouse category scores (fetched in the
+   * same desktop PSI call already used for the desktop screenshot). */
+  desktopPerformanceScore?: number | null;
+  desktopAccessibilityScore?: number | null;
+  desktopBestPracticesScore?: number | null;
+  desktopSeoScore?: number | null;
   coreWebVitals: {
     lcpMs: number | null;
     clsScore: number | null;
     tbtMs: number | null;
     fcpMs: number | null;
     speedIndexMs: number | null;
+    inpMs?: number | null;
   };
   topIssues: { id: string; title: string; description: string }[];
   /** Real-world (CrUX field) data from actual Chrome users, when Google
@@ -181,7 +213,7 @@ export interface AuditResult {
    * graceful-degradation pattern as pageSpeed. */
   crux: CruxSummary;
   /** True when promo copy/banner and PageSpeed weren't generated because
-   * the caller's plan doesn't include them (Free/anonymous). The UI uses
+   * the caller's plan doesn't include them (Free/Standard). The UI uses
    * this to show an upgrade prompt instead of the (deterministic-only)
    * placeholder content. */
   promoLocked?: boolean;
@@ -199,5 +231,6 @@ export interface AuditResult {
     overall: number;
     categories: CategoryScore[];
     summary: string[];
+    error?: string | null;
   };
 }

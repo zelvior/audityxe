@@ -5,35 +5,49 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.checkDnsSecurity = checkDnsSecurity;
 const promises_1 = __importDefault(require("node:dns/promises"));
+const html_parse_1 = require("./html-parse");
 const TAKEOVER_PATTERNS = [
-    { pattern: /\.github\.io$/i, service: "GitHub Pages" },
-    { pattern: /\.herokuapp\.com$/i, service: "Heroku" },
-    { pattern: /\.herokudns\.com$/i, service: "Heroku DNS" },
-    { pattern: /\.s3([.-][a-z0-9-]+)?\.amazonaws\.com$/i, service: "Amazon S3" },
-    { pattern: /\.azurewebsites\.net$/i, service: "Azure App Service" },
+    { pattern: /\.github\.io$/i, service: "GitHub Pages", httpUnclaimedPattern: /There isn't a GitHub Pages site here/i },
+    { pattern: /\.herokuapp\.com$/i, service: "Heroku", httpUnclaimedPattern: /no-such-app|No such app/i },
+    { pattern: /\.herokudns\.com$/i, service: "Heroku DNS", httpUnclaimedPattern: /no-such-app|No such app/i },
+    { pattern: /\.s3([.-][a-z0-9-]+)?\.amazonaws\.com$/i, service: "Amazon S3", httpUnclaimedPattern: /NoSuchBucket|The specified bucket does not exist/i },
+    { pattern: /\.azurewebsites\.net$/i, service: "Azure App Service", httpUnclaimedPattern: /404 Web Site not found/i },
     { pattern: /\.cloudapp\.azure\.com$/i, service: "Azure Cloud Service" },
-    { pattern: /\.blob\.core\.windows\.net$/i, service: "Azure Blob Storage" },
+    { pattern: /\.blob\.core\.windows\.net$/i, service: "Azure Blob Storage", httpUnclaimedPattern: /BlobNotFound|The specified blob does not exist/i },
+    { pattern: /\.azurefd\.net$/i, service: "Azure Front Door" },
     { pattern: /\.trafficmanager\.net$/i, service: "Azure Traffic Manager" },
-    { pattern: /\.fastly\.net$/i, service: "Fastly" },
+    { pattern: /\.cloudfront\.net$/i, service: "AWS CloudFront", httpUnclaimedPattern: /Bad request.*CloudFront|The request could not be satisfied/i },
+    { pattern: /\.elasticbeanstalk\.com$/i, service: "AWS Elastic Beanstalk" },
+    { pattern: /\.fastly\.net$/i, service: "Fastly", httpUnclaimedPattern: /Fastly error: unknown domain/i },
     { pattern: /\.pantheonsite\.io$/i, service: "Pantheon" },
     { pattern: /\.wpengine\.com$/i, service: "WP Engine" },
-    { pattern: /\.zendesk\.com$/i, service: "Zendesk" },
-    { pattern: /\.shopify\.com$/i, service: "Shopify" },
-    { pattern: /\.surge\.sh$/i, service: "Surge.sh" },
-    { pattern: /\.netlify\.app$/i, service: "Netlify" },
-    { pattern: /\.vercel\.app$/i, service: "Vercel" },
+    { pattern: /\.zendesk\.com$/i, service: "Zendesk", httpUnclaimedPattern: /Help Center Closed|this help center no longer exists/i },
+    { pattern: /\.shopify\.com$/i, service: "Shopify", httpUnclaimedPattern: /Sorry, this shop is currently unavailable|Only one step left/i },
+    { pattern: /\.surge\.sh$/i, service: "Surge.sh", httpUnclaimedPattern: /project not found/i },
+    { pattern: /\.netlify\.app$/i, service: "Netlify", httpUnclaimedPattern: /Not Found - Request ID/i },
+    { pattern: /\.vercel\.app$/i, service: "Vercel", httpUnclaimedPattern: /DEPLOYMENT_NOT_FOUND|The deployment could not be found/i },
     { pattern: /\.bitbucket\.io$/i, service: "Bitbucket Pages" },
     { pattern: /\.helpjuice\.com$/i, service: "Helpjuice" },
-    { pattern: /\.helpscoutdocs\.com$/i, service: "Help Scout" },
-    { pattern: /\.tumblr\.com$/i, service: "Tumblr" },
+    { pattern: /\.helpscoutdocs\.com$/i, service: "Help Scout Docs", httpUnclaimedPattern: /No settings were found for this company/i },
+    { pattern: /\.tumblr\.com$/i, service: "Tumblr", httpUnclaimedPattern: /Whatever you were looking for doesn't currently exist/i },
     { pattern: /\.unbouncepages\.com$/i, service: "Unbounce" },
+    { pattern: /\.webflow\.io$/i, service: "Webflow", httpUnclaimedPattern: /The page you are looking for doesn't exist or has been moved/i },
+    { pattern: /\.web\.app$|\.firebaseapp\.com$/i, service: "Firebase Hosting" },
+    { pattern: /\.readme\.io$/i, service: "ReadMe.io", httpUnclaimedPattern: /Project doesnt exist|does not exist/i },
+    { pattern: /\.cargocollective\.com$/i, service: "Cargo Collective" },
+    { pattern: /\.strikingly\.com$/i, service: "Strikingly", httpUnclaimedPattern: /But if you're looking to build your own website/i },
+    { pattern: /\.fly\.dev$/i, service: "Fly.io" },
+    { pattern: /\.onrender\.com$/i, service: "Render" },
+    { pattern: /\.wordpress\.com$/i, service: "WordPress.com" },
 ];
+function isDnsConfirmedAbsentError(err) {
+    const code = err?.code;
+    return code === "ENODATA" || code === "ENOTFOUND";
+}
 /**
- * DNSSEC status via a DNS-over-HTTPS lookup with the DNSSEC OK (do) bit
- * set: a resolver that validates and sets the Authenticated Data (AD)
- * flag on the response confirms the zone is properly signed. Node's
- * built-in dns module has no DNSSEC-aware resolver, so this is the only
- * reliable way to check it without shelling out to `dig`.
+ * DNSSEC status via a DNS-over-HTTPS lookup with the DNSSEC OK (do) bit set.
+ * Returns `true` (AD verified), `false` (DoH confirmed unsigned zone), or
+ * `null` (DoH request failed / timed out — unverifiable, never conflated with `false`).
  */
 async function checkDnssec(hostname, timeoutMs) {
     const controller = new AbortController();
@@ -41,9 +55,41 @@ async function checkDnssec(hostname, timeoutMs) {
     try {
         const res = await fetch(`https://cloudflare-dns.com/dns-query?name=${encodeURIComponent(hostname)}&type=DNSKEY&do=1`, { headers: { Accept: "application/dns-json" }, signal: controller.signal });
         if (!res.ok)
+            return null;
+        const data = (await res.json());
+        if (typeof data?.AD === "boolean")
+            return data.AD;
+        if (typeof data?.Status === "number")
             return false;
-        const data = await res.json();
-        return !!data?.AD;
+        return null;
+    }
+    catch {
+        return null;
+    }
+    finally {
+        clearTimeout(timer);
+    }
+}
+async function probeHttpUnclaimed(hostname, unclaimedPattern, timeoutMs) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.min(timeoutMs, 4000));
+    try {
+        const res = await fetch(`https://${hostname}/`, {
+            redirect: "follow",
+            signal: controller.signal,
+            headers: { "User-Agent": "Mozilla/5.0 (compatible; AudityxeBot/1.0; +https://audityxe.xyz)" },
+        });
+        if (res.status !== 404 && res.status !== 403) {
+            res.body?.cancel().catch(() => { });
+            return false;
+        }
+        const ct = res.headers.get("content-type") || "";
+        if (!/text\/(html|plain)/i.test(ct)) {
+            res.body?.cancel().catch(() => { });
+            return false;
+        }
+        const text = (await res.text()).slice(0, 8000);
+        return unclaimedPattern.test(text);
     }
     catch {
         return false;
@@ -53,22 +99,37 @@ async function checkDnssec(hostname, timeoutMs) {
     }
 }
 async function checkDnsSecurity(hostname, timeoutMs = 6000) {
+    const cleanHost = hostname.toLowerCase().replace(/\.$/, "");
+    const zoneDomain = (0, html_parse_1.extractApexDomain)(cleanHost) || cleanHost;
+    const isSubdomain = cleanHost !== zoneDomain;
+    const isPlatformSubdomain = (0, html_parse_1.isPlatformHostedSubdomain)(cleanHost);
     const empty = {
         fetched: false,
         error: null,
+        zoneDomain,
+        isSubdomain,
+        isPlatformSubdomain,
         hasCaaRecords: false,
+        hasCaaIssuanceRestriction: false,
         caaIssuers: [],
+        caaLookupFailed: true,
         cnameTarget: null,
+        cnameChain: [],
         cnamePointsToKnownService: null,
         cnameTargetResolves: true,
+        cnameTargetLookupFailed: false,
+        danglingReason: null,
         possibleDanglingCname: false,
-        dnssecEnabled: false,
+        dnssecEnabled: null,
+        dnssecLookupFailed: true,
         mxRecords: [],
+        mxLookupFailed: true,
         nsRecords: [],
-        nsProviderDiversity: false,
-        hasSoaRecord: false,
         nsLookupFailed: true,
+        hasSoaRecord: false,
         soaLookupFailed: true,
+        nsProviderCount: 0,
+        nsProviderDiversity: false,
     };
     const withTimeout = (p) => {
         let timer;
@@ -78,75 +139,166 @@ async function checkDnsSecurity(hostname, timeoutMs = 6000) {
         return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
     };
     try {
-        // CAA, CNAME, and DNSSEC are three independent DNS round trips — run
-        // them concurrently instead of one after another. Each has its own
-        // timeout, so this alone can cut this check's worst-case latency by
-        // roughly two-thirds compared to running them in sequence.
+        let caaLookupFailed = false;
+        let mxLookupFailed = false;
         let nsLookupFailed = false;
         let soaLookupFailed = false;
+        // Query zone-level records (CAA, SOA, DNSSEC) against `zoneDomain` on subdomains
+        // (since non-CNAME subdomains like api.github.com return ENODATA for NS/SOA/CAA/DNSSEC!).
+        // For NS on a subdomain, try `cleanHost` first in case the subdomain is its own delegated zone,
+        // falling back to `zoneDomain` on ENODATA/ENOTFOUND.
+        const queryCaaDomain = zoneDomain;
+        const queryMxDomain = zoneDomain;
         const [caaSettled, cnameSettled, dnssecEnabled, mxSettled, nsSettled, soaSettled] = await Promise.all([
-            withTimeout(promises_1.default.resolveCaa(hostname)).catch(() => []),
-            withTimeout(promises_1.default.resolveCname(hostname)).catch(() => []),
-            checkDnssec(hostname, timeoutMs).catch(() => false),
-            withTimeout(promises_1.default.resolveMx(hostname)).catch(() => []),
-            withTimeout(promises_1.default.resolveNs(hostname)).catch(() => {
-                nsLookupFailed = true;
-                return [];
-            }),
-            withTimeout(promises_1.default.resolveSoa(hostname))
-                .then(() => true)
-                .catch(() => {
-                soaLookupFailed = true;
-                return false;
-            }),
+            withTimeout(promises_1.default.resolveCaa(queryCaaDomain))
+                .then((r) => ({ records: r, failed: false }))
+                .catch((err) => ({ records: [], failed: !isDnsConfirmedAbsentError(err) })),
+            withTimeout(promises_1.default.resolveCname(cleanHost)).catch(() => []),
+            isPlatformSubdomain ? Promise.resolve(null) : checkDnssec(zoneDomain, timeoutMs),
+            withTimeout(promises_1.default.resolveMx(queryMxDomain))
+                .then((r) => ({ records: r, failed: false }))
+                .catch((err) => ({ records: [], failed: !isDnsConfirmedAbsentError(err) })),
+            (async () => {
+                try {
+                    const ownNs = await withTimeout(promises_1.default.resolveNs(cleanHost));
+                    if (ownNs.length > 0)
+                        return { records: ownNs, failed: false };
+                }
+                catch (err) {
+                    if (!isDnsConfirmedAbsentError(err)) {
+                        // On a subdomain, still try apex zoneDomain before declaring lookup failure.
+                        if (!isSubdomain)
+                            return { records: [], failed: true };
+                    }
+                }
+                if (isSubdomain) {
+                    try {
+                        const zoneNs = await withTimeout(promises_1.default.resolveNs(zoneDomain));
+                        return { records: zoneNs, failed: false };
+                    }
+                    catch (err) {
+                        return { records: [], failed: !isDnsConfirmedAbsentError(err) };
+                    }
+                }
+                return { records: [], failed: false };
+            })(),
+            (async () => {
+                try {
+                    await withTimeout(promises_1.default.resolveSoa(cleanHost));
+                    return { hasSoa: true, failed: false };
+                }
+                catch (err) {
+                    if (isSubdomain && isDnsConfirmedAbsentError(err)) {
+                        try {
+                            await withTimeout(promises_1.default.resolveSoa(zoneDomain));
+                            return { hasSoa: true, failed: false };
+                        }
+                        catch (err2) {
+                            return { hasSoa: false, failed: !isDnsConfirmedAbsentError(err2) };
+                        }
+                    }
+                    return { hasSoa: false, failed: !isDnsConfirmedAbsentError(err) };
+                }
+            })(),
         ]);
-        const hasCaaRecords = caaSettled.length > 0;
-        const caaIssuers = caaSettled.map((r) => r.issue || r.issuewild || "").filter(Boolean);
-        const cnameTarget = cnameSettled[0] || null;
-        let cnamePointsToKnownService = null;
-        let cnameTargetResolves = true;
-        let possibleDanglingCname = false;
-        if (cnameTarget) {
-            const match = TAKEOVER_PATTERNS.find((t) => t.pattern.test(cnameTarget));
-            cnamePointsToKnownService = match?.service || null;
+        caaLookupFailed = caaSettled.failed;
+        mxLookupFailed = mxSettled.failed;
+        nsLookupFailed = nsSettled.failed;
+        soaLookupFailed = soaSettled.failed;
+        const hasCaaRecords = caaSettled.records.length > 0;
+        const caaIssuers = caaSettled.records
+            .map((r) => r.issue || r.issuewild || "")
+            .map((v) => v.replace(/;.*/, "").trim())
+            .filter(Boolean);
+        const hasCaaIssuanceRestriction = caaIssuers.length > 0;
+        // Follow CNAME chain up to 3 hops.
+        const cnameChain = [];
+        let currentTarget = cnameSettled[0] ? cnameSettled[0].replace(/\.$/, "") : null;
+        const visitedTargets = new Set([cleanHost]);
+        while (currentTarget && cnameChain.length < 3 && !visitedTargets.has(currentTarget)) {
+            visitedTargets.add(currentTarget);
+            cnameChain.push(currentTarget);
             try {
-                await withTimeout(promises_1.default.resolve4(cnameTarget)).catch(() => withTimeout(promises_1.default.resolve6(cnameTarget)));
+                const next = await withTimeout(promises_1.default.resolveCname(currentTarget));
+                currentTarget = next[0] ? next[0].replace(/\.$/, "") : null;
             }
             catch {
-                cnameTargetResolves = false;
+                break;
             }
-            // Flagged as a possible takeover only when the CNAME target is a
-            // known third-party service pattern AND that target itself fails
-            // to resolve — a live, correctly-configured service resolves fine,
-            // so this combination is what actually signals an abandoned/
-            // unclaimed subdomain pointing at a takeover-able service.
-            possibleDanglingCname = !!cnamePointsToKnownService && !cnameTargetResolves;
         }
-        // NS provider diversity — compare the registrable "provider domain"
-        // (last two labels of each nameserver, e.g. ns1.cloudflare.com →
-        // cloudflare.com) rather than the full hostname, since a single
-        // provider's own nameservers are never literally identical strings
-        // but still represent one point of failure for the whole zone.
-        const providerDomains = new Set(nsSettled.map((ns) => {
+        const cnameTarget = cnameChain[0] || null;
+        const finalCnameTarget = cnameChain[cnameChain.length - 1] || null;
+        let matchedTakeover = null;
+        if (finalCnameTarget) {
+            matchedTakeover = TAKEOVER_PATTERNS.find((t) => t.pattern.test(finalCnameTarget)) || null;
+        }
+        const cnamePointsToKnownService = matchedTakeover?.service || null;
+        let cnameTargetResolves = true;
+        let cnameTargetLookupFailed = false;
+        let possibleDanglingCname = false;
+        let danglingReason = null;
+        if (finalCnameTarget) {
+            try {
+                await withTimeout(promises_1.default.resolve4(finalCnameTarget)).catch(() => withTimeout(promises_1.default.resolve6(finalCnameTarget)));
+                cnameTargetResolves = true;
+            }
+            catch (err) {
+                if (isDnsConfirmedAbsentError(err)) {
+                    cnameTargetResolves = false;
+                    if (cnamePointsToKnownService) {
+                        possibleDanglingCname = true;
+                        danglingReason = "nxdomain";
+                    }
+                }
+                else {
+                    // DNS timeout / SERVFAIL on target — unverifiable, NEVER flag critical takeover!
+                    cnameTargetLookupFailed = true;
+                    cnameTargetResolves = true;
+                }
+            }
+            // HTTP-level unclaimed-service takeover check: many platforms (GitHub Pages,
+            // Heroku, Netlify, Vercel, Fastly) still resolve in DNS on shared IPs and
+            // signal unclaimed ownership via a 404 body fingerprint.
+            if (!possibleDanglingCname && !cnameTargetLookupFailed && matchedTakeover?.httpUnclaimedPattern) {
+                const unclaimedHttp = await probeHttpUnclaimed(cleanHost, matchedTakeover.httpUnclaimedPattern, timeoutMs);
+                if (unclaimedHttp) {
+                    possibleDanglingCname = true;
+                    danglingReason = "http_unclaimed";
+                }
+            }
+        }
+        const nsRecords = nsSettled.records;
+        const providerDomains = new Set(nsRecords.map((ns) => {
             const parts = ns.replace(/\.$/, "").split(".");
             return parts.slice(-2).join(".").toLowerCase();
         }));
         return {
             fetched: true,
             error: null,
+            zoneDomain,
+            isSubdomain,
+            isPlatformSubdomain,
             hasCaaRecords,
+            hasCaaIssuanceRestriction,
             caaIssuers,
+            caaLookupFailed,
             cnameTarget,
+            cnameChain,
             cnamePointsToKnownService,
             cnameTargetResolves,
+            cnameTargetLookupFailed,
+            danglingReason,
             possibleDanglingCname,
             dnssecEnabled,
-            mxRecords: mxSettled,
-            nsRecords: nsSettled,
-            nsProviderDiversity: providerDomains.size > 1,
-            hasSoaRecord: soaSettled,
+            dnssecLookupFailed: dnssecEnabled === null && !isPlatformSubdomain,
+            mxRecords: mxSettled.records,
+            mxLookupFailed,
+            nsRecords,
             nsLookupFailed,
+            hasSoaRecord: soaSettled.hasSoa,
             soaLookupFailed,
+            nsProviderCount: providerDomains.size,
+            nsProviderDiversity: providerDomains.size > 1,
         };
     }
     catch (err) {
