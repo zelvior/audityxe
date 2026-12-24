@@ -10,11 +10,12 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node scripts/test-bimi-svg.mjs && tsx scripts/test-password.ts && tsx scripts/test-site-config.ts && tsx scripts/test-user-limits.ts && tsx scripts/test-kill-switch.ts && tsx scripts/test-abuse.ts && tsx scripts/test-retention.ts && tsx scripts/test-admin-users.ts && tsx scripts/test-admin-paginate.ts && tsx scripts/test-payments.ts && tsx scripts/test-worker-retention.ts && tsx scripts/test-audit-fp-fn.ts && tsx scripts/test-audit-v2-checks.ts && tsx scripts/test-workflow-and-ux.ts && tsx scripts/test-og-route.ts && tsx scripts/test-audit-cli.ts && tsx scripts/test-greeting.ts",
+    "test": "node scripts/test-bimi-svg.mjs && tsx scripts/test-password.ts && tsx scripts/test-site-config.ts && tsx scripts/test-user-limits.ts && tsx scripts/test-kill-switch.ts && tsx scripts/test-abuse.ts && tsx scripts/test-retention.ts && tsx scripts/test-admin-users.ts && tsx scripts/test-admin-paginate.ts && tsx scripts/test-payments.ts && tsx scripts/test-worker-retention.ts && tsx scripts/test-audit-fp-fn.ts && tsx scripts/test-audit-v2-checks.ts && tsx scripts/test-workflow-and-ux.ts && tsx scripts/test-og-route.ts && tsx scripts/test-audit-cli.ts && tsx scripts/test-greeting.ts && tsx scripts/test-mcp-hosted.ts",
     "test:audit": "tsx scripts/test-audit-fp-fn.ts && tsx scripts/test-audit-v2-checks.ts && tsx scripts/test-workflow-and-ux.ts && tsx scripts/test-og-route.ts && tsx scripts/test-audit-cli.ts"
   },
   "dependencies": {
     "@google-cloud/firestore": "^9.1.0",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@vercel/analytics": "^1.3.1",
     "@vercel/functions": "^3.9.9",
     "@vercel/og": "^1.0.3",
@@ -28,7 +29,8 @@
     "next": "14.2.35",
     "react": "18.3.1",
     "react-dom": "18.3.1",
-    "web-push": "^3.6.7"
+    "web-push": "^3.6.7",
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^20.14.15",

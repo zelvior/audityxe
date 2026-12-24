@@ -1,4 +1,13 @@
-import { NextRequest } from "next/server";
+/**
+ * Minimal request shape these helpers need. Declared here (not imported from
+ * next/server) so the standalone CLI package builds without Next.js installed.
+ * The web app passes a NextRequest, which satisfies this structurally.
+ */
+export interface RequestLike {
+    headers: {
+        get(name: string): string | null;
+    };
+}
 /**
  * Extracts all hosts that legitimately represent this server's own origin —
  * the direct `Host` header, `X-Forwarded-Host` (for reverse proxies /
@@ -16,7 +25,7 @@ export declare function getTrustedRequestHosts(headers: {
  * outright. Supports reverse proxies / `x-forwarded-host` and configured
  * deployment URLs so legitimate users behind proxies aren't falsely rejected.
  */
-export declare function isTrustedOrigin(req: NextRequest): boolean;
+export declare function isTrustedOrigin(req: RequestLike): boolean;
 export declare function isTrustedOriginFromHeaders(headers: {
     get(name: string): string | null;
 }): boolean;
@@ -26,5 +35,5 @@ export declare function isTrustedOriginFromHeaders(headers: {
  * rather than rejecting outright, since legitimate tools sometimes carry
  * generic UAs too.
  */
-export declare function looksLikeBot(req: NextRequest): boolean;
+export declare function looksLikeBot(req: RequestLike): boolean;
 export declare function looksLikeBotUserAgent(ua: string): boolean;

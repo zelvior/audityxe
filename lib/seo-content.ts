@@ -1197,6 +1197,7 @@ export function allSeoPages(): SeoPageEntry[] {
     { path: "/capabilities", title: "Capabilities & limitations", summary: "A straight yes/no answer to every \"does Audityxe have…\" question.", priority: 0.8, changeFrequency: "monthly" },
     { path: "/compare", title: "Audityxe compared with other tools", summary: "Honest comparisons with Lighthouse, SonarQube, Snyk, ESLint, Semgrep, OWASP ZAP, and Code Climate.", priority: 0.8, changeFrequency: "monthly" },
     { path: "/checks", title: "What Audityxe checks", summary: "Every audit module explained: security headers, Core Web Vitals, SEO, accessibility, AI search readiness, DNS/TLS/email, legal pages.", priority: 0.8, changeFrequency: "monthly" },
+    { path: "/mcp", title: "Audityxe MCP server: connect AI agents", summary: "Connect Claude, Cursor, VS Code Copilot, or Windsurf to Audityxe audits: setup steps, agent prompts, and live status.", priority: 0.8, changeFrequency: "monthly" },
     { path: "/glossary", title: "Glossary", summary: "Definitions of LCP, CLS, CSP, HSTS, SPF/DMARC, SAST, DAST, SARIF, GEO and how Audityxe relates to each.", priority: 0.6, changeFrequency: "monthly" },
     { path: "/troubleshooting", title: "Troubleshooting", summary: "Fixes for CLI exit codes, wrong package name, Node version, missing flags, and limits.", priority: 0.6, changeFrequency: "monthly" },
   ];
