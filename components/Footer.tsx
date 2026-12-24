@@ -85,6 +85,7 @@ const COLUMNS: { title: string; links: { href: string; label: string }[] }[] = [
       { href: "/what-is-audityxe", label: "What is Audityxe?" },
       { href: "/docs", label: "Documentation" },
       { href: "/cli", label: "CLI (npm)" },
+      { href: "/mcp", label: "MCP server (AI agents)" },
       { href: "/integrations", label: "CI/CD & VS Code" },
       { href: "/capabilities", label: "Capabilities" },
       { href: "/checks", label: "What we check" },
