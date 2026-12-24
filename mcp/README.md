@@ -44,7 +44,7 @@ claude mcp add audityxe -- npx -y audityxe-mcp
 **From a source checkout** (this repository):
 
 ```
-cd mcp && npm ci && npm run build
+cd cli && npm ci && cd ../mcp && npm ci && npm run build
 node dist/src/stdio.js
 ```
 
@@ -64,7 +64,7 @@ node dist/src/stdio.js
 ## Development
 
 ```
-cd mcp
+cd cli && npm ci && cd ../mcp
 npm ci
 npm test        # typecheck, build, then run the test suite
 ```
