@@ -3,7 +3,36 @@ import { handleHostedMcpRequest, MAX_BODY_BYTES } from "../lib/mcp-hosted";
 import { getMcpStatus, lookupNpmStatus, resetNpmStatusCache, NPM_CACHE_MS } from "../lib/mcp-status";
 import { CLIENT_SETUPS, AUDIT_CATEGORIES, AGENT_PROMPT, LOCAL_CONFIG, TOOLS, clientSetupById, MCP_PACKAGE } from "../lib/mcp-content";
 import { GET as statusGET } from "../app/api/mcp/status/route";
-import { POST as mcpPOST, GET as mcpGET, DELETE as mcpDELETE } from "../app/api/mcp/route";
+import { createMcpRoute } from "../lib/mcp-route";
+import { createMemoryOAuthStore, createMemoryRateStore } from "../lib/mcp-oauth-store";
+import { MCP_RESOURCE, OAUTH_ISSUER } from "../lib/mcp-config";
+import { newSecret, hashSecret } from "../lib/mcp-oauth";
+
+// The hosted endpoint now requires an OAuth access token. These tests run the full gateway
+// against in-memory stores, with a real token issued for the MCP resource.
+const testStore = createMemoryOAuthStore();
+const testRoute = createMcpRoute(() => ({
+  store: testStore,
+  rate: createMemoryRateStore(),
+  issuer: OAUTH_ISSUER,
+  resource: MCP_RESOURCE,
+  ipOf: () => "test-ip",
+  isUserAllowed: async () => true,
+}));
+const TEST_TOKEN = newSecret();
+testStore._tokens.set(hashSecret(TEST_TOKEN), {
+  tokenHash: hashSecret(TEST_TOKEN), kind: "access", clientId: "test-client", uid: "test-user",
+  scope: "mcp", resource: MCP_RESOURCE, familyId: "test-family", expiresAt: Date.now() + 3_600_000,
+  used: false, revoked: false, createdAt: Date.now(),
+});
+const withAuth = (req: Request) => {
+  const h = new Headers(req.headers);
+  h.set("authorization", `Bearer ${TEST_TOKEN}`);
+  return new Request(req, { headers: h });
+};
+const mcpPOST = (req: Request) => testRoute.POST(withAuth(req));
+const mcpGET = (req: Request) => testRoute.GET(withAuth(req));
+const mcpDELETE = (req: Request) => testRoute.DELETE(withAuth(req));
 
 const HEADERS = {
   "content-type": "application/json",
@@ -177,9 +206,9 @@ async function run() {
   assert.equal(clientSetupById("nope"), undefined);
 
   // The hosted route file exports the methods Next.js expects
-  assert.equal(typeof mcpPOST, "function");
-  assert.equal(typeof mcpGET, "function");
-  assert.equal(typeof mcpDELETE, "function");
+  assert.equal(typeof testRoute.POST, "function");
+  assert.equal(typeof testRoute.GET, "function");
+  assert.equal(typeof testRoute.DELETE, "function");
 
   console.log("hosted MCP endpoint and status tests passed");
 }

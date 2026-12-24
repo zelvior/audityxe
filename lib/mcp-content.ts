@@ -129,7 +129,10 @@ export const SOURCE_STEPS: string[] = [
 ];
 
 export const HOSTED_STEPS: string[] = [
-  "Use this URL in any client that supports remote MCP servers (Streamable HTTP): " + MCP_HOSTED_URL,
+  "Add this URL in any client that supports remote MCP servers with OAuth (Streamable HTTP): " + MCP_HOSTED_URL,
+  "Your client opens a sign-in page on audityxe.xyz. Sign in with your Audityxe account, review what the client is asking for, and click Allow. The client then receives a short-lived token that works only for this server.",
+  "Access tokens last one hour and refresh automatically. Refresh tokens last 30 days and rotate on every use. Reusing an old refresh token signs that session out.",
+  "Limits: 60 requests per minute per network and 120 per account. Requests over the limit get HTTP 429 with a Retry-After header.",
   "The hosted endpoint is for discovery only. It returns status, the audit category list, and setup instructions. It does not run audits.",
   "To run audits, use the local server above. Local audits are free, unlimited, and run on your machine.",
 ];
