@@ -1,0 +1,35 @@
+{
+  "name": "audityxe-mcp",
+  "version": "1.0.0",
+  "description": "MCP server for Audityxe: let AI agents (Claude, Cursor, Copilot, ...) run evidence-backed website audits and get ready-to-paste fix prompts.",
+  "license": "SEE LICENSE IN ../LICENSE.md",
+  "author": "Zelvior",
+  "private": false,
+  "type": "commonjs",
+  "main": "./dist/src/server.js",
+  "bin": {
+    "audityxe-mcp": "./dist/src/stdio.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18.17.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node ./dist/src/stdio.js",
+    "test": "tsc -p tsconfig.json && node --test dist/test/*.test.js",
+    "prepublishOnly": "node scripts/check-publishable.js && npm test"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.0.0",
+    "audityxe-cli": "git+https://github.com/zelvior/audityxe.git#1768d98671f640d491879473c5db83607681e170",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^20.11.0",
+    "typescript": "^5.4.0"
+  }
+}
