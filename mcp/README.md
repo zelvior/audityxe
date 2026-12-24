@@ -76,7 +76,8 @@ a local test site.
 ## Notes
 
 - Audits are read-only. Neither tool modifies the audited site.
-- `audityxe-cli` is linked from `../cli` during development. npm publishing is blocked until
-  `audityxe-cli` 1.4.0 (this repository's engine) is published, because the registry's latest
-  release (1.3.1) has a different engine. `npm publish` runs `scripts/check-publishable.js` and
-  refuses to publish while any dependency is a local path.
+- `audityxe-cli` is pinned to a commit of this repository (`git+https://github.com/zelvior/audityxe.git#<sha>`,
+  the `cli/` directory published as the `cli-v1.4.0` tag). The npm registry's latest release (1.3.1)
+  has a different engine, so the pin is needed until a newer version is published to npm. Once it is,
+  switch to a registry version range. `npm publish` runs `scripts/check-publishable.js`, which refuses
+  local paths and any git dependency that is not pinned to a full commit SHA.

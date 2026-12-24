@@ -25,7 +25,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.0.0",
-    "audityxe-cli": "file:../cli",
+    "audityxe-cli": "git+https://github.com/zelvior/audityxe.git#1768d98671f640d491879473c5db83607681e170",
     "zod": "^4.6.7"
   },
   "devDependencies": {
