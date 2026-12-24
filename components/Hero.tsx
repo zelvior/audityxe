@@ -1,10 +1,11 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useRouter } from "next/navigation";
 import { ArrowRight, Plus, X, Lock, Loader2 } from "lucide-react";
 import { PlanId } from "@/lib/plans";
+import { dayOfYear, greetingForHour } from "@/lib/greeting";
 
 interface HeroProps {
   onAnalyze: (url: string, competitorUrl?: string) => void;
@@ -41,6 +42,21 @@ export default function Hero({
   const [url, setUrl] = useState(prefillUrl || "");
   const [showCompetitor, setShowCompetitor] = useState(false);
   const [competitorUrl, setCompetitorUrl] = useState("");
+  // null during SSR and the first client render, so the server HTML (and
+  // crawlers) keep the product H1. The greeting is set after mount, from the
+  // visitor's local clock, and refreshed each minute in case the page stays
+  // open across a time-of-day boundary.
+  const [greeting, setGreeting] = useState<string | null>(null);
+
+  useEffect(() => {
+    const update = () => {
+      const now = new Date();
+      setGreeting(greetingForHour(now.getHours(), dayOfYear(now)));
+    };
+    update();
+    const id = window.setInterval(update, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -62,9 +78,17 @@ export default function Hero({
             to headless-Chrome SEO auditors even though real crawlers
             that don't execute JS/CSS don't care either way. Not worth
             the risk for the one heading that matters most. */}
-        <h1 className="font-display font-medium text-[32px] leading-[1.1] sm:text-[48px] sm:leading-[1.05] md:text-[52px] md:leading-[1.03] tracking-tight text-gradient px-1">
-          <span className="hand-highlight">Instant Site Audit</span> &<br className="hidden sm:block" />{" "}
-          <span className="hand-underline">Fix Report</span>
+        <h1
+          className="font-display font-medium text-[32px] leading-[1.1] sm:text-[48px] sm:leading-[1.05] md:text-[52px] md:leading-[1.03] tracking-tight text-gradient px-1"
+        >
+          {greeting === null ? (
+            <>
+              <span className="hand-highlight">Instant Site Audit</span> &<br className="hidden sm:block" />{" "}
+              <span className="hand-underline">Fix Report</span>
+            </>
+          ) : (
+            greeting
+          )}
         </h1>
 
         <motion.p
