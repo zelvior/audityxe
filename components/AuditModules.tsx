@@ -4,6 +4,16 @@ import { useState } from "react";
 import { motion } from "framer-motion";
 import { ChevronDown, CheckCircle2, AlertTriangle, XCircle, HelpCircle } from "lucide-react";
 import { AuditModule, AuditModuleFinding } from "@/lib/types";
+import type { FindingFilter } from "./ReportFilterBar";
+
+function matchesFindingFilter(f: AuditModuleFinding, filter: FindingFilter): boolean {
+  if (filter === "all") return true;
+  if (filter === "unverified") return !!f.unverifiable;
+  if (filter === "critical") return !f.unverifiable && f.status === "fail";
+  if (filter === "warnings") return !f.unverifiable && (f.status === "warn" || f.status === "warning");
+  if (filter === "passes") return !f.unverifiable && f.status === "pass";
+  return true;
+}
 
 function statusColor(status: AuditModule["status"]) {
   if (status === "good") return { text: "text-emerald", bar: "bg-emerald", chip: "bg-emerald/15 text-emerald" };
@@ -22,8 +32,17 @@ function FindingIcon({ finding }: { finding: AuditModuleFinding }) {
   return <XCircle size={14} className="text-rose shrink-0 mt-0.5" />;
 }
 
-function ModuleCard({ module }: { module: AuditModule }) {
-  const [open, setOpen] = useState(false);
+function ModuleCard({
+  module,
+  visibleFindings,
+  forceOpen,
+}: {
+  module: AuditModule;
+  visibleFindings: AuditModuleFinding[];
+  forceOpen: boolean;
+}) {
+  const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+  const open = manualOpen !== null ? manualOpen : forceOpen;
   const c = statusColor(module.status);
   const scoredFindings = module.findings.filter((f) => !f.unverifiable);
   const passCount = scoredFindings.filter((f) => f.status === "pass").length;
@@ -31,7 +50,7 @@ function ModuleCard({ module }: { module: AuditModule }) {
   return (
     <div className="glass rounded-card overflow-hidden">
       <button
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setManualOpen(!open)}
         className="w-full flex items-center justify-between gap-3 p-4 sm:p-5 text-left"
       >
         <div className="min-w-0 flex-1">
@@ -66,7 +85,7 @@ function ModuleCard({ module }: { module: AuditModule }) {
           animate={{ opacity: 1, height: "auto" }}
           className="px-4 sm:px-5 pb-4 sm:pb-5 pt-3 space-y-2.5"
         >
-          {module.findings.map((f, i) => (
+          {visibleFindings.map((f, i) => (
             <div key={i} className="flex items-start gap-2 text-xs sm:text-sm">
               <FindingIcon finding={f} />
               <div className="min-w-0">
@@ -101,15 +120,28 @@ function ModuleCard({ module }: { module: AuditModule }) {
   );
 }
 
-export default function AuditModules({ modules }: { modules: AuditModule[] }) {
+export default function AuditModules({
+  modules,
+  findingFilter = "all",
+}: {
+  modules: AuditModule[];
+  findingFilter?: FindingFilter;
+}) {
   const [filter, setFilter] = useState<"all" | "critical" | "warning">("all");
 
-  const filtered = modules.filter((m) => {
-    if (filter === "all") return true;
-    if (filter === "critical") return m.status === "critical";
-    if (filter === "warning") return m.status === "warning" || m.status === "critical";
-    return true;
-  });
+  const filtered = modules
+    .map((m) => ({
+      module: m,
+      visibleFindings:
+        findingFilter === "all" ? m.findings : m.findings.filter((f) => matchesFindingFilter(f, findingFilter)),
+    }))
+    .filter(({ module: m, visibleFindings }) => {
+      if (findingFilter !== "all" && visibleFindings.length === 0) return false;
+      if (filter === "all") return true;
+      if (filter === "critical") return m.status === "critical";
+      if (filter === "warning") return m.status === "warning" || m.status === "critical";
+      return true;
+    });
 
   const criticalCount = modules.filter((m) => m.status === "critical").length;
   const warningCount = modules.filter((m) => m.status === "warning").length;
@@ -123,6 +155,9 @@ export default function AuditModules({ modules }: { modules: AuditModule[] }) {
         <p className="text-text-secondary text-xs sm:text-sm mb-5">
           {modules.length} areas checked live against this URL: SEO, performance, security,
           accessibility, and more. Every finding below comes from a real fetch, not a guess.
+          {findingFilter !== "all" && (
+            <span className="ml-1.5 font-mono text-primary">(Showing {findingFilter} findings)</span>
+          )}
         </p>
 
         <div className="flex items-center gap-2 mb-5">
@@ -153,14 +188,21 @@ export default function AuditModules({ modules }: { modules: AuditModule[] }) {
         </div>
 
         <div className="grid sm:grid-cols-2 gap-3 sm:gap-4">
-          {filtered.map((m) => (
-            <ModuleCard key={m.id} module={m} />
+          {filtered.map(({ module: m, visibleFindings }) => (
+            <ModuleCard
+              key={`${m.id}-${findingFilter}`}
+              module={m}
+              visibleFindings={visibleFindings}
+              forceOpen={findingFilter !== "all"}
+            />
           ))}
         </div>
 
         {filtered.length === 0 && (
           <p className="text-sm text-text-secondary text-center py-8">
-            Nothing in this filter. Nice work.
+            {findingFilter !== "all"
+              ? `No module findings match "${findingFilter}" in this view.`
+              : "Nothing in this filter. Nice work."}
           </p>
         )}
       </div>

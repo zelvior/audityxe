@@ -36,9 +36,9 @@ export default function robots(): MetadataRoute.Robots {
   // A crawler obeys only the single most specific group matching its
   // user-agent and ignores "*" entirely — so the disallows must be
   // repeated inside every named group, not just the wildcard one.
-  // /api/badge/ stays allowed (longest match wins) so badge images
-  // embedded elsewhere remain fetchable.
-  const allow = ["/", "/api/badge/"];
+  // /api/badge/ and /api/og stay allowed (longest match wins) so badge
+  // and OpenGraph preview images embedded elsewhere remain fetchable.
+  const allow = ["/", "/api/badge/", "/api/og"];
   const disallow = ["/api/", "/admin/", "/account", "/payment"];
 
   return {

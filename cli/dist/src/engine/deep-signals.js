@@ -193,7 +193,96 @@ function collectAllClassStrings(doc) {
     });
     return out;
 }
-function extractDeepSignals(html, serverHeaderValue, xRobotsTagValue, baseUrl = "https://example.com/") {
+/** Valid ISO 639-1 two-letter primary language subtags for hreflang validation. */
+const VALID_ISO_639_1 = new Set([
+    "aa", "ab", "ae", "af", "ak", "am", "an", "ar", "as", "av", "ay", "az", "ba", "be", "bg", "bh", "bi", "bm", "bn", "bo", "br", "bs",
+    "ca", "ce", "ch", "co", "cr", "cs", "cu", "cv", "cy", "da", "de", "dv", "dz", "ee", "el", "en", "eo", "es", "et", "eu", "fa", "ff",
+    "fi", "fj", "fo", "fr", "fy", "ga", "gd", "gl", "gn", "gu", "gv", "ha", "he", "hi", "ho", "hr", "ht", "hu", "hy", "hz", "ia", "id",
+    "ie", "ig", "ii", "ik", "io", "is", "it", "iu", "ja", "jv", "ka", "kg", "ki", "kj", "kk", "kl", "km", "kn", "ko", "kr", "ks",
+    "ku", "kv", "kw", "ky", "la", "lb", "lg", "li", "ln", "lo", "lt", "lu", "lv", "mg", "mh", "mi", "mk", "ml", "mn", "mr", "ms",
+    "mt", "my", "na", "nb", "nd", "ne", "ng", "nl", "nn", "no", "nr", "nv", "ny", "oc", "oj", "om", "or", "os", "pa", "pi", "pl", "ps",
+    "pt", "qu", "rm", "rn", "ro", "ru", "rw", "sa", "sc", "sd", "se", "sg", "si", "sk", "sl", "sm", "sn", "so", "sq", "sr",
+    "ss", "st", "su", "sv", "sw", "ta", "te", "tg", "th", "ti", "tk", "tl", "tn", "to", "tr", "ts", "tt", "tw", "ty", "ug", "uk",
+    "ur", "uz", "ve", "vi", "vo", "wa", "wo", "xh", "yi", "yo", "za", "zh", "zu",
+]);
+/** Valid ISO 3166-1 alpha-2 region subtags for hreflang validation (notably excludes non-ISO "UK" — GB is required). */
+const VALID_ISO_3166_1_ALPHA2 = new Set([
+    "AD", "AE", "AF", "AG", "AI", "AL", "AM", "AO", "AQ", "AR", "AS", "AT", "AU", "AW", "AX", "AZ",
+    "BA", "BB", "BD", "BE", "BF", "BG", "BH", "BI", "BJ", "BL", "BM", "BN", "BO", "BQ", "BR", "BS", "BT", "BV", "BW", "BY", "BZ",
+    "CA", "CC", "CD", "CF", "CG", "CH", "CI", "CK", "CL", "CM", "CN", "CO", "CR", "CU", "CV", "CW", "CX", "CY", "CZ",
+    "DE", "DJ", "DK", "DM", "DO", "DZ", "EC", "EE", "EG", "EH", "ER", "ES", "ET", "FI", "FJ", "FK", "FM", "FO", "FR",
+    "GA", "GB", "GD", "GE", "GF", "GG", "GH", "GI", "GL", "GM", "GN", "GP", "GQ", "GR", "GS", "GT", "GU", "GW", "GY",
+    "HK", "HM", "HN", "HR", "HT", "HU", "ID", "IE", "IL", "IM", "IN", "IO", "IQ", "IR", "IS", "IT",
+    "JE", "JM", "JO", "JP", "KE", "KG", "KH", "KI", "KM", "KN", "KP", "KR", "KW", "KY", "KZ",
+    "LA", "LB", "LC", "LI", "LK", "LR", "LS", "LT", "LU", "LV", "LY", "MA", "MC", "MD", "ME", "MF", "MG", "MH", "MK", "ML", "MM", "MN", "MO", "MP", "MQ", "MR", "MS", "MT", "MU", "MV", "MW", "MX", "MY", "MZ",
+    "NA", "NC", "NE", "NF", "NG", "NI", "NL", "NO", "NP", "NR", "NU", "NZ", "OM", "PA", "PE", "PF", "PG", "PH", "PK", "PL", "PM", "PN", "PR", "PS", "PT", "PW", "PY",
+    "QA", "RE", "RO", "RS", "RU", "RW", "SA", "SB", "SC", "SD", "SE", "SG", "SH", "SI", "SJ", "SK", "SL", "SM", "SN", "SO", "SR", "SS", "ST", "SV", "SX", "SY", "SZ",
+    "TC", "TD", "TF", "TG", "TH", "TJ", "TK", "TL", "TM", "TN", "TO", "TR", "TT", "TV", "TW", "TZ",
+    "UA", "UG", "UM", "US", "UY", "UZ", "VA", "VC", "VE", "VG", "VI", "VN", "VU", "WF", "WS", "YE", "YT", "ZA", "ZM", "ZW",
+    "EU",
+]);
+/** Standard WAI-ARIA 1.1 / 1.2 attribute allowlist (prevents false positives on typos). */
+const VALID_ARIA_ATTRS = new Set([
+    "aria-activedescendant", "aria-atomic", "aria-autocomplete", "aria-braillelabel", "aria-brailleroledescription",
+    "aria-busy", "aria-checked", "aria-colcount", "aria-colindex", "aria-colindextext", "aria-colspan",
+    "aria-controls", "aria-current", "aria-describedby", "aria-description", "aria-details", "aria-disabled",
+    "aria-dropeffect", "aria-errormessage", "aria-expanded", "aria-flowto", "aria-grabbed", "aria-haspopup",
+    "aria-hidden", "aria-invalid", "aria-keyshortcuts", "aria-label", "aria-labelledby", "aria-level",
+    "aria-live", "aria-modal", "aria-multiline", "aria-multiselectable", "aria-orientation", "aria-owns",
+    "aria-placeholder", "aria-posinset", "aria-pressed", "aria-readonly", "aria-relevant", "aria-required",
+    "aria-roledescription", "aria-rowcount", "aria-rowindex", "aria-rowindextext", "aria-rowspan", "aria-selected",
+    "aria-setsize", "aria-sort", "aria-valuemax", "aria-valuemin", "aria-valuenow", "aria-valuetext",
+]);
+const TYPO_ARIA_MAP = {
+    "aria-labeledby": "aria-labelledby",
+    "aria-lablledby": "aria-labelledby",
+    "aria-labelled-by": "aria-labelledby",
+    "aria-labelledby": "aria-labelledby",
+    "aria-describeby": "aria-describedby",
+    "aria-described-by": "aria-describedby",
+    "aria-role": "role",
+    "aria-class": "class",
+    "aria-id": "id",
+    "aria-title": "title",
+};
+function isValidHreflangCode(raw) {
+    const code = raw.trim();
+    if (!code)
+        return false;
+    if (code.toLowerCase() === "x-default")
+        return true;
+    // Disallow underscores (e.g. en_US is invalid in HTML hreflang; must be en-US)
+    if (code.includes("_"))
+        return false;
+    const parts = code.split("-");
+    const lang = parts[0].toLowerCase();
+    if (!VALID_ISO_639_1.has(lang))
+        return false;
+    if (parts.length === 1)
+        return true;
+    if (parts.length === 2) {
+        // Either ISO 3166-1 alpha-2 region (US, GB, PK) or ISO 15924 4-letter script (Hans, Hant, Latn)
+        return VALID_ISO_3166_1_ALPHA2.has(parts[1].toUpperCase()) || /^[A-Za-z]{4}$/.test(parts[1]);
+    }
+    if (parts.length === 3) {
+        return /^[A-Za-z]{4}$/.test(parts[1]) && VALID_ISO_3166_1_ALPHA2.has(parts[2].toUpperCase());
+    }
+    return false;
+}
+function normalizeComparableUrl(raw, base) {
+    try {
+        const u = new URL(raw, base);
+        if (u.protocol !== "http:" && u.protocol !== "https:")
+            return null;
+        const host = u.hostname.toLowerCase().replace(/^www\./, "");
+        const path = u.pathname.replace(/\/+$/, "") || "/";
+        return `${host}${path}${u.search}`;
+    }
+    catch {
+        return null;
+    }
+}
+function extractDeepSignals(html, serverHeaderValue, xRobotsTagValue, baseUrl = "https://example.com/", responseMeta) {
     const doc = (0, html_parse_1.parseHtmlDocument)(html, baseUrl);
     const { $, bodyCleanHtml, visibleBodyText, visibleBodyLower, effectiveBaseUrl } = doc;
     const hasRaw = (re) => re.test(doc.normalizedHtml);
@@ -323,6 +412,93 @@ function extractDeepSignals(html, serverHeaderValue, xRobotsTagValue, baseUrl = 
     const focusableRuleSuppresses = /(?:(?:^|[},])\s*(?:a|button|input|select|textarea|\[tabindex[^\]]*\]|\*)\s*(?::focus(?:-visible)?)?\s*\{[^}]*outline\s*:\s*(?:none|0)\b)|(?:^|[},])\s*[^}]*:focus(?:-visible)?\s*\{[^}]*outline\s*:\s*(?:none|0)\b/im.test(styleBlocks) || /outline\s*:\s*(?:none|0)\b/i.test(inlineStyleAttrs);
     const hasFocusReplacement = /:focus(?:-visible|-within)?\s*\{[^}]*(?:box-shadow|border|outline\s*:\s*(?!none|0\b)|background|ring|text-decoration)/i.test(styleBlocks);
     const suppressesFocusOutlineWithoutReplacement = focusableRuleSuppresses && !hasFocusReplacement;
+    // ── WCAG 2.2 Static DOM Quick-Wins ───────────────────────────
+    const idFreq = new Map();
+    $("body [id]").each((_, el) => {
+        if ($(el).closest("svg, noscript, template").length > 0)
+            return;
+        const id = ($(el).attr("id") || "").trim();
+        if (!id)
+            return;
+        idFreq.set(id, (idFreq.get(id) || 0) + 1);
+    });
+    const duplicateIds = Array.from(idFreq.entries())
+        .filter(([, count]) => count > 1)
+        .map(([id]) => id);
+    const a11yDuplicateIdCount = duplicateIds.length;
+    const hasMainLandmark = $("main, [role='main']").length > 0;
+    let emptyHeadingCount = 0;
+    $("h1, h2, h3, h4, h5, h6").each((_, el) => {
+        if ($(el).closest("svg, noscript, template").length > 0)
+            return;
+        const text = $(el).text().replace(/\s+/g, " ").trim();
+        if (text.length > 0)
+            return;
+        const hasImgAlt = $(el).find("img[alt]").toArray().some((img) => (img.attribs.alt || "").trim().length > 0);
+        const hasSvgLabel = $(el).find("svg[aria-label]").toArray().some((s) => (s.attribs["aria-label"] || "").trim().length > 0) ||
+            $(el).find("svg > title").toArray().some((t) => $(t).text().trim().length > 0);
+        if (!hasImgAlt && !hasSvgLabel) {
+            emptyHeadingCount++;
+        }
+    });
+    let javascriptVoidLinkCount = 0;
+    $("a[href]").each((_, el) => {
+        const href = ($(el).attr("href") || "").trim().toLowerCase();
+        if (/^javascript:(?:void\s*\(\s*0\s*\)|;+)?$/.test(href)) {
+            javascriptVoidLinkCount++;
+        }
+    });
+    const ariaTypoSet = new Set();
+    $("body *").each((_, el) => {
+        if ($(el).closest("template").length > 0 || !el.attribs)
+            return;
+        for (const [rawKey, rawVal] of Object.entries(el.attribs)) {
+            const attr = rawKey.toLowerCase();
+            if (!attr.startsWith("aria-"))
+                continue;
+            const val = (rawVal || "").trim().toLowerCase();
+            if (TYPO_ARIA_MAP[attr]) {
+                ariaTypoSet.add(`${attr} (use ${TYPO_ARIA_MAP[attr]})`);
+            }
+            else if (!VALID_ARIA_ATTRS.has(attr)) {
+                ariaTypoSet.add(attr);
+            }
+            else if ((attr === "aria-hidden" || attr === "aria-expanded" || attr === "aria-disabled" || attr === "aria-selected") && val && val !== "true" && val !== "false") {
+                ariaTypoSet.add(`${attr}="${rawVal}" (must be "true" or "false")`);
+            }
+        }
+    });
+    const ariaTypoIssues = Array.from(ariaTypoSet);
+    // WCAG 1.3.5 Identify Input Purpose: check login / email / address fields inside <form>
+    let missingAutocompleteCount = 0;
+    const missingAutocompleteFields = [];
+    const identityFieldRe = /^(?:email|username|given-name|family-name|name|tel|street-address|address-line1|postal-code|cc-name|cc-number)$/i;
+    $("form").each((_, form) => {
+        $(form)
+            .find("input")
+            .each((_, input) => {
+            const $in = $(input);
+            const type = ($in.attr("type") || "text").toLowerCase().trim();
+            if (["hidden", "submit", "button", "reset", "checkbox", "radio", "search"].includes(type))
+                return;
+            const name = ($in.attr("name") || "").trim();
+            const id = ($in.attr("id") || "").trim();
+            const ac = ($in.attr("autocomplete") || "").trim();
+            const isIdentityInput = type === "email" ||
+                type === "password" ||
+                (name && identityFieldRe.test(name)) ||
+                (id && identityFieldRe.test(id));
+            if (!isIdentityInput)
+                return;
+            if (!ac || ac.toLowerCase() === "off") {
+                missingAutocompleteCount++;
+                const label = name || id || type;
+                if (missingAutocompleteFields.length < 8 && !missingAutocompleteFields.includes(label)) {
+                    missingAutocompleteFields.push(label);
+                }
+            }
+        });
+    });
     const accessibility = {
         htmlLangValue,
         totalFormInputs: formControls.length,
@@ -339,6 +515,14 @@ function extractDeepSignals(html, serverHeaderValue, xRobotsTagValue, baseUrl = 
         iframesWithoutTitle,
         suppressesFocusOutlineWithoutReplacement,
         hasExternalStylesheets: externalStylesheetCount > 0,
+        duplicateIdCount: a11yDuplicateIdCount,
+        duplicateIds: duplicateIds.slice(0, 10),
+        hasMainLandmark,
+        emptyHeadingCount,
+        javascriptVoidLinkCount,
+        ariaTypoIssues: ariaTypoIssues.slice(0, 10),
+        missingAutocompleteCount,
+        missingAutocompleteFields,
     };
     /* ── Technical stack ─────────────────────────────────────── */
     const generator = doc.getMetaByName("generator");
@@ -563,19 +747,21 @@ function extractDeepSignals(html, serverHeaderValue, xRobotsTagValue, baseUrl = 
     ]);
     const requiredFieldsForType = (t) => {
         if (t === "Organization" || t === "Corporation" || t === "NGO")
-            return ["name", "url"];
+            return ["name", "url", "logo"];
         if (t === "Product")
-            return ["name", "image"];
+            return ["name", "image", "offers"];
         if (ARTICLE_SUBTYPES.has(t))
-            return ["headline", "author"];
+            return ["headline", "author", "datePublished"];
         if (t === "BreadcrumbList")
             return ["itemListElement"];
         if (t === "FAQPage")
             return ["mainEntity"];
         if (LOCAL_BUSINESS_SUBTYPES.has(t))
-            return ["name", "address"];
+            return ["name", "address", "telephone"];
         if (t === "WebSite")
             return ["name", "url"];
+        if (t === "SoftwareApplication")
+            return ["name", "applicationCategory", "offers"];
         if (t === "Review")
             return ["author", "reviewRating"];
         return null;
@@ -609,7 +795,13 @@ function extractDeepSignals(html, serverHeaderValue, xRobotsTagValue, baseUrl = 
             types.push(t);
             const required = requiredFieldsForType(t);
             if (required) {
-                const missing = required.filter((f) => !isNonEmptySchemaValue(obj[f]));
+                const missing = required.filter((f) => {
+                    // For Product / SoftwareApplication, Google Rich Results accepts offers OR aggregateRating/review.
+                    if ((t === "Product" || t === "SoftwareApplication") && f === "offers") {
+                        return !isNonEmptySchemaValue(obj.offers) && !isNonEmptySchemaValue(obj.aggregateRating) && !isNonEmptySchemaValue(obj.review);
+                    }
+                    return !isNonEmptySchemaValue(obj[f]);
+                });
                 if (missing.length > 0) {
                     missingRequiredFieldsByType[t] = Array.from(new Set([...(missingRequiredFieldsByType[t] || []), ...missing]));
                 }
@@ -1009,7 +1201,205 @@ function extractDeepSignals(html, serverHeaderValue, xRobotsTagValue, baseUrl = 
         fontOrigins,
         connectOrigins,
     };
-    void effectiveBaseUrl;
+    /* ── Resource Hints & HTML Performance Hygiene (Zero-API) ───── */
+    const NON_JS_SCRIPT_TYPES = new Set(["application/ld+json", "application/json", "text/plain", "text/template"]);
+    const renderBlockingHeadScripts = [];
+    $("head script[src]").each((_, el) => {
+        const $s = $(el);
+        const src = ($s.attr("src") || "").trim();
+        if (!src)
+            return;
+        const type = ($s.attr("type") || "").trim().toLowerCase();
+        if (type && NON_JS_SCRIPT_TYPES.has(type))
+            return;
+        const isModule = type === "module";
+        const isDefer = $s.attr("defer") !== undefined;
+        const isAsync = $s.attr("async") !== undefined;
+        if (!isModule && !isDefer && !isAsync) {
+            if (renderBlockingHeadScripts.length < 10)
+                renderBlockingHeadScripts.push(src);
+        }
+    });
+    // Hero / above-the-fold images lacking fetchpriority="high"
+    let heroImgCount = 0;
+    let heroImgMissingFetchPriority = 0;
+    const heroImgMissingFetchPrioritySamples = [];
+    const seenHeroImgs = new Set();
+    const considerHeroImg = (el) => {
+        if (seenHeroImgs.has(el) || heroImgCount >= 2)
+            return;
+        const $img = $(el);
+        const loadingAttr = ($img.attr("loading") || "").trim().toLowerCase();
+        if (loadingAttr === "lazy")
+            return;
+        const wAttr = parseInt(($img.attr("width") || "").trim(), 10);
+        // Skip tiny icons/badges (< 120px explicit width)
+        if (Number.isFinite(wAttr) && wAttr > 0 && wAttr < 120)
+            return;
+        const src = ($img.attr("src") || "").trim();
+        if (!src || /^data:image\/svg\+xml/i.test(src))
+            return;
+        seenHeroImgs.add(el);
+        heroImgCount++;
+        const fp = ($img.attr("fetchpriority") || "").trim().toLowerCase();
+        if (fp !== "high") {
+            heroImgMissingFetchPriority++;
+            if (heroImgMissingFetchPrioritySamples.length < 3) {
+                heroImgMissingFetchPrioritySamples.push(src.slice(0, 120));
+            }
+        }
+    };
+    $("header img, [class*='hero' i] img, [id*='hero' i] img").each((_, el) => considerHeroImg(el));
+    if (heroImgCount === 0) {
+        $("main img").each((_, el) => considerHeroImg(el));
+    }
+    const preloadCount = $("link[rel]").toArray().filter((el) => {
+        const rel = ($(el).attr("rel") || "").toLowerCase().split(/\s+/);
+        return rel.includes("preload");
+    }).length;
+    const excessivePreloads = preloadCount > 4;
+    // Font loading: Google Fonts display=swap & inline @font-face font-display
+    let googleFontsMissingDisplaySwap = 0;
+    let googleFontsLinksChecked = 0;
+    $("link[rel]").toArray().forEach((el) => {
+        const rel = ($(el).attr("rel") || "").toLowerCase().split(/\s+/);
+        if (!rel.includes("stylesheet"))
+            return;
+        const href = ($(el).attr("href") || "").trim();
+        if (/fonts\.googleapis\.com\/css/i.test(href)) {
+            googleFontsLinksChecked++;
+            if (!/[?&]display=swap\b/i.test(href)) {
+                googleFontsMissingDisplaySwap++;
+            }
+        }
+    });
+    let inlineFontFaceCount = 0;
+    let inlineFontFaceMissingDisplaySwap = 0;
+    const fontFaceMatches = styleBlocks.match(/@font-face\s*\{[^}]*\}/gi) || [];
+    inlineFontFaceCount = fontFaceMatches.length;
+    for (const block of fontFaceMatches) {
+        if (!/font-display\s*:\s*swap\b/i.test(block)) {
+            inlineFontFaceMissingDisplaySwap++;
+        }
+    }
+    const fontDisplaySwapChecked = googleFontsLinksChecked > 0 || inlineFontFaceCount > 0;
+    // Transfer compression (br / gzip / deflate / zstd) & HTTP/3 Alt-Svc hint
+    const contentEncoding = responseMeta?.contentEncoding?.trim() || null;
+    const transferEncoding = responseMeta?.transferEncoding?.trim() || null;
+    const htmlSizeBytes = responseMeta?.htmlSizeBytes !== undefined && responseMeta?.htmlSizeBytes !== null
+        ? responseMeta.htmlSizeBytes
+        : Buffer.byteLength(html, "utf8");
+    const isCompressed = responseMeta !== undefined
+        ? /\b(?:br|gzip|deflate|zstd)\b/i.test(`${contentEncoding || ""} ${transferEncoding || ""}`)
+        : null;
+    const altSvcHeader = responseMeta?.altSvc?.trim() || null;
+    const supportsHttp3Hint = !!altSvcHeader && /\bh3=/i.test(altSvcHeader);
+    const htmlPerformance = {
+        renderBlockingHeadScripts,
+        heroImgCount,
+        heroImgMissingFetchPriority,
+        heroImgMissingFetchPrioritySamples,
+        preloadCount,
+        excessivePreloads,
+        fontDisplaySwapChecked,
+        googleFontsMissingDisplaySwap,
+        inlineFontFaceMissingDisplaySwap,
+        htmlSizeBytes,
+        contentEncoding,
+        transferEncoding,
+        isCompressed,
+        altSvcHeader,
+        supportsHttp3Hint,
+    };
+    /* ── SEO v2: RSS/Atom feeds, hreflang validation, canonical vs og:url, Rich Results ── */
+    const feedAutodiscoveryUrls = [];
+    $("link[rel]").toArray().forEach((el) => {
+        const rel = ($(el).attr("rel") || "").toLowerCase().split(/\s+/);
+        if (!rel.includes("alternate"))
+            return;
+        const type = ($(el).attr("type") || "").trim().toLowerCase();
+        if (type === "application/rss+xml" ||
+            type === "application/atom+xml" ||
+            type === "application/feed+json") {
+            const href = ($(el).attr("href") || "").trim();
+            if (href) {
+                feedAutodiscoveryUrls.push({
+                    url: href,
+                    type,
+                    title: ($(el).attr("title") || "").trim() || null,
+                });
+            }
+        }
+    });
+    const hreflangEntries = [];
+    const hreflangInvalidCodes = [];
+    const hreflangRelativeUrls = [];
+    let hreflangHasXDefault = false;
+    $("link[rel][hreflang]").each((_, el) => {
+        const rel = ($(el).attr("rel") || "").toLowerCase().split(/\s+/);
+        if (!rel.includes("alternate"))
+            return;
+        const lang = ($(el).attr("hreflang") || "").trim();
+        const href = ($(el).attr("href") || "").trim();
+        if (!lang && !href)
+            return;
+        hreflangEntries.push({ lang, href });
+        if (lang.toLowerCase() === "x-default")
+            hreflangHasXDefault = true;
+        if (!isValidHreflangCode(lang)) {
+            if (!hreflangInvalidCodes.includes(lang || "(empty)"))
+                hreflangInvalidCodes.push(lang || "(empty)");
+        }
+        if (href && !/^https?:\/\//i.test(href)) {
+            if (!hreflangRelativeUrls.includes(href))
+                hreflangRelativeUrls.push(href);
+        }
+    });
+    const canonicalUrl = doc.getLinkByRel("canonical");
+    const currentComparable = normalizeComparableUrl(canonicalUrl || effectiveBaseUrl, effectiveBaseUrl);
+    const hreflangHasSelfRef = hreflangEntries.length === 0 ||
+        (currentComparable !== null &&
+            hreflangEntries.some((e) => normalizeComparableUrl(e.href, effectiveBaseUrl) === currentComparable));
+    const hreflangMissingSelfRef = hreflangEntries.length >= 2 && !hreflangHasSelfRef;
+    const hreflangIssues = [];
+    if (hreflangInvalidCodes.length > 0) {
+        hreflangIssues.push(`Invalid hreflang code(s): ${hreflangInvalidCodes.slice(0, 5).join(", ")}`);
+    }
+    if (hreflangRelativeUrls.length > 0) {
+        hreflangIssues.push(`Relative hreflang URL(s) found (${hreflangRelativeUrls.length}) — use fully qualified https:// URLs`);
+    }
+    if (hreflangEntries.length >= 2 && !hreflangHasXDefault) {
+        hreflangIssues.push("Multi-language hreflang cluster is missing an x-default fallback");
+    }
+    if (hreflangMissingSelfRef) {
+        hreflangIssues.push("hreflang cluster does not include a self-referencing URL matching this page");
+    }
+    const ogUrl = socialMeta.ogUrl;
+    const isAbsoluteHttpUrl = (u) => !!u && /^https?:\/\//i.test(u);
+    let canonicalVsOgUrlMismatch = false;
+    if (isAbsoluteHttpUrl(canonicalUrl) && isAbsoluteHttpUrl(ogUrl)) {
+        const normCanon = normalizeComparableUrl(canonicalUrl, effectiveBaseUrl);
+        const normOg = normalizeComparableUrl(ogUrl, effectiveBaseUrl);
+        if (normCanon && normOg && normCanon !== normOg) {
+            canonicalVsOgUrlMismatch = true;
+        }
+    }
+    const richResultIssues = Object.entries(missingRequiredFieldsByType)
+        .filter(([, missing]) => missing.length > 0)
+        .map(([type, missing]) => ({ type, missing }));
+    const seoAdvanced = {
+        feedAutodiscoveryUrls,
+        hreflangCount: hreflangEntries.length,
+        hreflangInvalidCodes,
+        hreflangHasXDefault,
+        hreflangRelativeUrls,
+        hreflangMissingSelfRef,
+        hreflangIssues,
+        canonicalUrl,
+        ogUrl,
+        canonicalVsOgUrlMismatch,
+        richResultIssues,
+    };
     return {
         accessibility,
         techStack,
@@ -1025,5 +1415,7 @@ function extractDeepSignals(html, serverHeaderValue, xRobotsTagValue, baseUrl = 
         sri,
         cspOrigins,
         linkSafety,
+        htmlPerformance,
+        seoAdvanced,
     };
 }

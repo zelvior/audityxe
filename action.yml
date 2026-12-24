@@ -1,146 +1,100 @@
-name: "Audityxe Audit"
-description: "Free, unlimited website audit in CI — SEO, accessibility, security headers, performance, DNS/TLS, and more. Optionally comments results on the PR and fails the job below a score threshold."
-author: "Zelvior Labs"
+name: "Audityxe Website Audit"
+description: "Run deterministic website security, SEO, WCAG 2.2 accessibility, DNS/Email Auth, and performance audits in CI with baseline regression gating, SARIF Code Scanning, and optional PR summary comments."
+author: "Zelvior"
 branding:
-  icon: "check-circle"
-  color: "orange"
+  icon: "shield"
+  color: "purple"
 
 inputs:
   url:
-    description: "The URL to audit."
+    description: "The website URL to audit (e.g. https://audityxe.xyz)."
     required: true
   min-score:
-    description: "Fail the job if the overall score (0-100) is below this. Leave empty to never fail on score alone."
+    description: "Minimum acceptable overall score (0-10). Fails the step if below threshold."
+    required: false
+    default: "0"
+  baseline:
+    description: "Optional path to a previously saved Audityxe JSON file for regression comparison."
     required: false
     default: ""
-  deep:
-    description: "Use the deep crawl (up to 25 pages, 3 hops) instead of the default fast crawl (homepage sample only)."
-    required: false
-    default: "false"
-  compare-url:
-    description: "Also audit a second URL and include a head-to-head comparison in the PR comment (e.g. a competitor, or your production site as a baseline)."
+  fail-on-regression:
+    description: "Optional maximum allowed score drop vs baseline (e.g. '0' for zero regressions, '0.5' to allow 0.5 drop). Requires baseline."
     required: false
     default: ""
-  psi-key:
-    description: "Your own free Google PageSpeed Insights API key, for a real-browser Lighthouse pass. Optional."
+  crawl-mode:
+    description: "Crawl depth: fast, deep, max, or ultra."
+    required: false
+    default: "fast"
+  sarif-file:
+    description: "Optional output path for SARIF 2.1.0 report (for github/codeql-action/upload-sarif)."
+    required: false
+    default: ""
+  json-file:
+    description: "Optional output path to save the full JSON audit result."
+    required: false
+    default: ""
+  fix-prompt-file:
+    description: "Optional output path to save the AI Fix Prompt (Cursor / Claude / Copilot)."
     required: false
     default: ""
   comment-on-pr:
-    description: "Post/update a PR comment with the results. Requires 'pull-requests: write' permission on the workflow. Only applies on pull_request events."
+    description: "Post or update a concise Markdown audit summary comment on the pull request (requires pull-requests: write)."
     required: false
-    default: "true"
+    default: "false"
+  github-token:
+    description: "GitHub token used only when comment-on-pr is true."
+    required: false
+    default: "${{ github.token }}"
 
 outputs:
-  overall-score:
-    description: "The overall audit score (0-100)."
-    value: ${{ steps.audit.outputs.overall }}
-  result-file:
-    description: "Path to the full JSON audit result, for uploading as an artifact or further processing."
-    value: ${{ steps.audit.outputs.result-file }}
+  overall:
+    description: "Overall audit score (0-10)."
+    value: ${{ steps.run-audit.outputs.overall }}
+  security-grade:
+    description: "Deterministic security posture grade (A+ to F)."
+    value: ${{ steps.run-audit.outputs.security_grade }}
+  security-score:
+    description: "Security category score (0-10)."
+    value: ${{ steps.run-audit.outputs.security_score }}
+  seo-score:
+    description: "SEO category score (0-10)."
+    value: ${{ steps.run-audit.outputs.seo_score }}
+  regression-count:
+    description: "Number of regressed findings when baseline is provided."
+    value: ${{ steps.run-audit.outputs.regression_count }}
+  fixed-count:
+    description: "Number of newly fixed findings when baseline is provided."
+    value: ${{ steps.run-audit.outputs.fixed_count }}
 
 runs:
   using: "composite"
   steps:
-    - name: Run Audityxe audit
-      id: audit
-      shell: bash
-      # audityxe-cli runs entirely on this runner — no account, no API
-      # key, no rate limit. @latest is intentional: a CI audit tool
-      # should reflect the audit engine's current checks, the same way
-      # the hosted site always does, not a version pinned at whatever
-      # day this workflow file was written.
-      run: |
-        set -e
-        ARGS=("${{ inputs.url }}" "--json")
-        if [ "${{ inputs.deep }}" = "true" ]; then ARGS+=("--deep"); fi
-        if [ -n "${{ inputs.compare-url }}" ]; then ARGS+=("--compare" "${{ inputs.compare-url }}"); fi
-        if [ -n "${{ inputs.psi-key }}" ]; then ARGS+=("--psi-key" "${{ inputs.psi-key }}"); fi
-
-        set +e
-        npx --yes audityxe-cli@latest "${ARGS[@]}" > audityxe-result.json
-        AUDIT_EXIT=$?
-        set -e
-
-        if [ ! -s audityxe-result.json ] || [ "$AUDIT_EXIT" -ne 0 ]; then
-          echo "::error::Audityxe audit failed to run or produced no output for ${{ inputs.url }}."
-          exit 1
-        fi
-
-        OVERALL=$(node -e "console.log(JSON.parse(require('fs').readFileSync('audityxe-result.json','utf8')).overall)")
-        echo "Overall score: $OVERALL/100"
-        echo "overall=$OVERALL" >> "$GITHUB_OUTPUT"
-        echo "result-file=audityxe-result.json" >> "$GITHUB_OUTPUT"
-
-    - name: Comment results on PR
-      if: ${{ inputs.comment-on-pr == 'true' && github.event_name == 'pull_request' }}
-      uses: actions/github-script@v7
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
       with:
-        script: |
-          const fs = require("fs");
-          const result = JSON.parse(fs.readFileSync("audityxe-result.json", "utf8"));
-          const marker = "<!-- audityxe-audit-comment -->";
+        node-version: "20"
 
-          const statusEmoji = (s) => (s === "good" ? "✅" : s === "warning" ? "⚠️" : "❌");
-          const modules = result.modules
-            .slice()
-            .sort((a, b) => (a.score ?? 100) - (b.score ?? 100))
-            .slice(0, 8)
-            .map((m) => `| ${statusEmoji(m.status)} ${m.label} | ${m.score === null ? "n/a" : m.score} |`)
-            .join("\n");
-
-          const body = `${marker}
-          ## 🔍 Audityxe Audit — ${result.url}
-
-          **Overall score: ${result.overall}/100** — ${result.verdict}
-
-          | Module | Score |
-          |---|---|
-          ${modules}
-          ${
-            result.competitor
-              ? `\n### Head-to-head vs ${result.competitor.url}\n\n| Category | ${result.url} | ${result.competitor.url} |\n|---|---|---|\n` +
-                result.categories
-                  .map((c) => {
-                    const other = result.competitor.categories.find((cc) => cc.label === c.label);
-                    return `| ${c.label} | ${c.score} | ${other ? other.score : "n/a"} |`;
-                  })
-                  .join("\n") +
-                `\n`
-              : ""
-          }
-          <sub>Full report: run \`npx audityxe-cli ${result.url} --json\` locally, or download this run's result-file artifact. Powered by [audityxe-cli](https://www.npmjs.com/package/audityxe-cli) — free and unlimited.</sub>`;
-
-          const { data: comments } = await github.rest.issues.listComments({
-            owner: context.repo.owner,
-            repo: context.repo.repo,
-            issue_number: context.issue.number,
-          });
-          const existing = comments.find((c) => c.body?.includes(marker));
-
-          if (existing) {
-            await github.rest.issues.updateComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              comment_id: existing.id,
-              body,
-            });
-          } else {
-            await github.rest.issues.createComment({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              issue_number: context.issue.number,
-              body,
-            });
-          }
-
-    - name: Enforce minimum score
-      if: ${{ inputs.min-score != '' }}
+    - name: Install & Build Audityxe CLI
       shell: bash
       run: |
-        OVERALL="${{ steps.audit.outputs.overall }}"
-        MIN="${{ inputs.min-score }}"
-        if awk -v o="$OVERALL" -v m="$MIN" 'BEGIN { exit !(o+0 < m+0) }'; then
-          echo "::error::Overall score $OVERALL is below min-score $MIN for ${{ inputs.url }}."
-          exit 1
-        fi
-        echo "Score $OVERALL meets the min-score threshold of $MIN."
+        cd "${{ github.action_path }}/cli"
+        npm ci --no-audit --no-fund
+        npm run build
+
+    - name: Run Audityxe Audit
+      id: run-audit
+      shell: bash
+      env:
+        INPUT_URL: ${{ inputs.url }}
+        INPUT_MIN_SCORE: ${{ inputs.min-score }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_FAIL_ON_REGRESSION: ${{ inputs.fail-on-regression }}
+        INPUT_CRAWL_MODE: ${{ inputs.crawl-mode }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_JSON_FILE: ${{ inputs.json-file }}
+        INPUT_FIX_PROMPT_FILE: ${{ inputs.fix-prompt-file }}
+        INPUT_COMMENT_ON_PR: ${{ inputs.comment-on-pr }}
+        INPUT_GITHUB_TOKEN: ${{ inputs.github-token }}
+        AUDITYXE_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        node "${{ github.action_path }}/scripts/github-action-runner.mjs"

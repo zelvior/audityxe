@@ -112,8 +112,13 @@ async function main() {
     assert.equal(help.code, 0);
     assert.match(help.stdout, /--ultra/);
     assert.match(help.stdout, /--min-score/);
+    assert.match(help.stdout, /--baseline/);
+    assert.match(help.stdout, /--fail-on-regression/);
+    assert.match(help.stdout, /--diff/);
+    assert.match(help.stdout, /--sarif/);
+    assert.match(help.stdout, /--fix-prompt/);
     assert.match(help.stdout, /0-10/);
-    pass("--help documents --ultra, --min-score, and 0-10 scale");
+    pass("--help documents --ultra, --min-score, --baseline, --diff, --sarif, --fix-prompt, and 0-10 scale");
 
     // 2) Plain-text formatted report (/10 scale, n/a for unverifiable TLS/DNS modules on localhost, no crash!)
     const report = await runCli([baseUrl, "--no-color"]);

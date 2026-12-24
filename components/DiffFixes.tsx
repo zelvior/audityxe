@@ -2,130 +2,251 @@
 
 import { useState } from "react";
 import { motion } from "framer-motion";
-import { Check, Copy, MapPin, Wrench, Search } from "lucide-react";
-import { AuditResult } from "@/lib/types";
+import { Check, TrendingUp, Sparkles } from "lucide-react";
+import { AuditResult, FixItem } from "@/lib/types";
+import { buildAiFixPrompt, estimateFixScoreGain } from "@/lib/ai-fix-prompt";
 
-function DiffLine({ line }: { line: string }) {
-  if (line.startsWith("+")) {
-    return <div className="text-emerald bg-emerald/10 px-3 py-0.5">{line}</div>;
-  }
-  if (line.startsWith("-")) {
-    return <div className="text-rose bg-rose/10 px-3 py-0.5">{line}</div>;
-  }
-  return <div className="text-text-secondary px-3 py-0.5">{line}</div>;
-}
-
-/** The rendered snippet is diff-formatted (+/- markers) for readability,
- * but pasting that literally into a real file would break it — the "+"
- * characters aren't part of the actual code. This extracts the clean,
- * paste-ready version: keeps added/context lines, drops removed lines,
- * and strips the leading diff marker. */
-function cleanSnippetForCopy(snippet: string): string {
+export function cleanSnippetForCopy(snippet: string): string {
   const lines = snippet.split("\n");
-  const hasMarkers = lines.some((l) => l.startsWith("+") || l.startsWith("-"));
-  if (!hasMarkers) return snippet;
-  return lines
-    .filter((l) => !l.startsWith("-"))
-    .map((l) => (l.startsWith("+") ? l.slice(1).replace(/^ /, "") : l))
-    .join("\n");
+  const filtered = lines.filter((line) => !/^\s*\/\/\s*(?:Remove|Replace|Add)\s/i.test(line));
+  return (filtered.length > 0 ? filtered : lines).join("\n").trim();
 }
 
-export default function DiffFixes({ result }: { result: AuditResult }) {
-  const [copiedId, setCopiedId] = useState<string | null>(null);
-
-  function copy(id: string, snippet: string) {
-    navigator.clipboard?.writeText(cleanSnippetForCopy(snippet)).catch(() => {});
-    setCopiedId(id);
-    setTimeout(() => setCopiedId((c) => (c === id ? null : c)), 1600);
+function renderHighlightedLine(line: string) {
+  const trimmed = line.trim();
+  if (trimmed.startsWith("//")) {
+    return <span className="text-text-secondary/60 italic">{line}</span>;
   }
+  if (trimmed.startsWith("+")) {
+    return <span className="text-emerald">{line}</span>;
+  }
+  if (trimmed.startsWith("-")) {
+    return <span className="text-rose">{line}</span>;
+  }
+  return <span>{line}</span>;
+}
+
+function categoryColor(category: string) {
+  switch (category) {
+    case "Security":
+      return "bg-rose/15 text-rose";
+    case "SEO":
+      return "bg-primary/15 text-primary";
+    case "UI/UX":
+      return "bg-amber/15 text-amber";
+    case "CRO":
+      return "bg-emerald/15 text-emerald";
+    default:
+      return "bg-surface2 text-text-secondary";
+  }
+}
+
+export interface DiffFixesProps {
+  result: AuditResult;
+  completedFixIds?: string[];
+  onToggleFixComplete?: (id: string) => void;
+}
+
+export default function DiffFixes({
+  result,
+  completedFixIds,
+  onToggleFixComplete,
+}: DiffFixesProps) {
+  const [internalCompleted, setInternalCompleted] = useState<string[]>([]);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [copiedRemainingPrompt, setCopiedRemainingPrompt] = useState(false);
+
+  const completed = completedFixIds ?? internalCompleted;
+  const isControlled = typeof onToggleFixComplete === "function";
+
+  const toggleComplete = (id: string) => {
+    if (isControlled) {
+      onToggleFixComplete(id);
+    } else {
+      setInternalCompleted((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+    }
+  };
+
+  const handleCopy = async (fix: FixItem) => {
+    const cleaned = cleanSnippetForCopy(fix.snippet || fix.fix);
+    try {
+      await navigator.clipboard.writeText(cleaned);
+      setCopiedId(fix.id);
+      setTimeout(() => setCopiedId(null), 1800);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handleCopyRemainingPrompt = async () => {
+    try {
+      const prompt = buildAiFixPrompt(result, { completedFixIds: completed });
+      await navigator.clipboard.writeText(prompt);
+      setCopiedRemainingPrompt(true);
+      setTimeout(() => setCopiedRemainingPrompt(false), 2000);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  if (!result.fixes || result.fixes.length === 0) return null;
+
+  const remainingFixes = result.fixes.filter((f) => !completed.includes(f.id));
+  const realizedGain = result.fixes
+    .filter((f) => completed.includes(f.id))
+    .reduce((sum, f) => sum + estimateFixScoreGain(f, result), 0);
+  const remainingGain = remainingFixes.reduce((sum, f) => sum + estimateFixScoreGain(f, result), 0);
+  const progressPct = Math.round((completed.length / result.fixes.length) * 100);
 
   return (
-    <section className="px-4 sm:px-6 py-6 sm:py-10">
+    <section className="px-4 sm:px-6 py-8 sm:py-10">
       <div className="max-w-4xl mx-auto">
-        <h2 className="font-display font-semibold text-xl sm:text-2xl mb-1">Priority Fixes</h2>
-        <p className="text-text-secondary text-xs sm:text-sm mb-5 sm:mb-6">
-          Your lowest-scoring areas, with real evidence and exact code to ship.
-        </p>
+        <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-5">
+          <div>
+            <h2 className="font-display font-bold text-xl sm:text-2xl mb-1">
+              Priority Fixes &amp; <span className="hand-underline">Impact Estimator</span>
+            </h2>
+            <p className="text-xs sm:text-sm text-text-secondary">
+              Check off each fix as you ship it to track your estimated score gain.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleCopyRemainingPrompt}
+            className="inline-flex items-center gap-1.5 text-xs font-mono px-3 py-1.5 rounded-lg bg-primary/15 text-primary border border-primary/30 hover:bg-primary/25 transition font-semibold self-start sm:self-auto"
+          >
+            {copiedRemainingPrompt ? <Check size={13} /> : <Sparkles size={13} />}
+            {copiedRemainingPrompt
+              ? "Copied Remaining!"
+              : remainingFixes.length > 0
+                ? `Copy ${remainingFixes.length} Remaining as AI Prompt`
+                : "Copy Audit Summary Prompt"}
+          </button>
+        </div>
+
+        {/* Interactive Fix Checklist & Estimated Impact Bar */}
+        <div className="glass rounded-card p-4 mb-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2.5">
+            <div className="flex items-center gap-2 text-xs font-mono">
+              <span className="font-semibold text-text-primary">
+                Checklist: {completed.length} of {result.fixes.length} completed
+              </span>
+              <span className="text-text-secondary">({progressPct}%)</span>
+            </div>
+            <div className="flex items-center gap-2 text-xs font-mono">
+              {realizedGain > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald/15 text-emerald border border-emerald/25">
+                  Realized gain: +{realizedGain.toFixed(1)} pts
+                </span>
+              )}
+              {remainingGain > 0 && (
+                <span className="px-2 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/25">
+                  Potential remaining: +{remainingGain.toFixed(1)} pts
+                </span>
+              )}
+            </div>
+          </div>
+          <div className="h-2 rounded-full bg-surface2 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-emerald transition-all duration-300"
+              style={{ width: `${progressPct}%` }}
+            />
+          </div>
+        </div>
 
         <div className="space-y-4">
-          {result.fixes.length === 0 && (
-            <div className="glass rounded-card p-6 sm:p-8 text-center">
-              <p className="text-sm sm:text-base font-medium mb-1">
-                No urgent fixes found on this pass.
-              </p>
-              <p className="text-xs sm:text-sm text-text-secondary">
-                None of the specific problems we check for were detected on this page. That
-                doesn't guarantee perfection, see the{" "}
-                <a href="/methodology" className="text-primary hover:underline">
-                  methodology
-                </a>{" "}
-                for what we can and can't measure, but it's a genuinely good sign.
-              </p>
-            </div>
-          )}
-          {result.fixes.map((fix, i) => (
-            <motion.div
-              key={fix.id}
-              initial={{ opacity: 0, y: 10 }}
-              whileInView={{ opacity: 1, y: 0 }}
-              viewport={{ once: true, margin: "-40px" }}
-              transition={{ delay: i * 0.05 }}
-              className="glass rounded-card p-4 sm:p-6"
-            >
-              <div className="flex items-center justify-between gap-3 mb-3">
-                <span className="text-[10px] sm:text-xs font-mono px-2.5 py-1 rounded-full bg-primary/15 text-primary">
-                  {fix.category}
-                </span>
-              </div>
+          {result.fixes.map((fix, i) => {
+            const isDone = completed.includes(fix.id);
+            const estGain = estimateFixScoreGain(fix, result);
+            return (
+              <motion.div
+                key={fix.id}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.25, delay: i * 0.04 }}
+                className={`glass rounded-card p-4 sm:p-5 transition ${
+                  isDone ? "border-emerald/35 bg-emerald/[0.03]" : ""
+                }`}
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={isDone}
+                      aria-label={`Mark fix "${fix.target}" as completed`}
+                      onClick={() => toggleComplete(fix.id)}
+                      className={`mt-0.5 w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition ${
+                        isDone
+                          ? "bg-emerald border-emerald text-black"
+                          : "border-border bg-surface2 hover:border-emerald/60"
+                      }`}
+                    >
+                      {isDone && <Check size={13} strokeWidth={3} />}
+                    </button>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className={`text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full ${categoryColor(fix.category)}`}>
+                          {fix.category}
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-emerald/10 text-emerald border border-emerald/25">
+                          <TrendingUp size={10} /> Est. +{estGain.toFixed(1)} pts
+                        </span>
+                        {isDone && (
+                          <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-full bg-emerald/20 text-emerald">
+                            DONE
+                          </span>
+                        )}
+                      </div>
+                      <h3
+                        className={`font-display font-semibold text-sm sm:text-base mt-1 break-words ${
+                          isDone ? "line-through text-text-secondary" : ""
+                        }`}
+                      >
+                        {fix.target}
+                      </h3>
+                    </div>
+                  </div>
+                </div>
 
-              <div className="flex items-start gap-2 text-xs sm:text-sm text-text-secondary mb-2">
-                <MapPin size={14} className="mt-0.5 shrink-0" />
-                <span className="break-words">{fix.target}</span>
-              </div>
-
-              <p className="text-sm sm:text-base mb-3 break-words">{fix.problem}</p>
-
-              {fix.evidence && (
-                <div className="flex items-start gap-2 text-xs sm:text-sm mb-3 bg-surface2/60 rounded-lg px-3 py-2">
-                  <Search size={13} className="mt-0.5 shrink-0 text-primary" />
-                  <span className="text-text-secondary break-words">
-                    <span className="font-semibold text-text-primary">Evidence: </span>
+                <div className="pl-7 space-y-2 text-xs sm:text-sm">
+                  <p className="text-rose/90">
+                    <span className="font-mono text-[11px] uppercase mr-1.5">Issue:</span>
+                    {fix.problem}
+                  </p>
+                  <p className="text-text-secondary">
+                    <span className="font-mono text-[11px] uppercase mr-1.5">Evidence:</span>
                     {fix.evidence}
-                  </span>
-                </div>
-              )}
+                  </p>
+                  <p className="text-text-primary">
+                    <span className="font-mono text-[11px] uppercase text-emerald mr-1.5">Fix:</span>
+                    {fix.fix}
+                  </p>
 
-              <div className="flex items-start gap-2 text-xs sm:text-sm mb-3">
-                <Wrench size={14} className="mt-0.5 shrink-0 text-emerald" />
-                <span className="text-text-secondary break-words">{fix.fix}</span>
-              </div>
-
-              <div className="relative rounded-card overflow-hidden border border-border bg-black/40">
-                <div className="flex items-center justify-between px-3 py-2 border-b border-border">
-                  <span className="text-[10px] sm:text-[11px] font-mono text-text-secondary uppercase">{fix.language}</span>
-                  <button
-                    onClick={() => copy(fix.id, fix.snippet)}
-                    className="flex items-center gap-1.5 text-[11px] sm:text-xs font-mono text-text-secondary hover:text-primary transition shrink-0"
-                  >
-                    {copiedId === fix.id ? (
-                      <>
-                        <Check size={12} className="text-emerald" /> Copied
-                      </>
-                    ) : (
-                      <>
-                        <Copy size={12} /> Copy code
-                      </>
-                    )}
-                  </button>
+                  {fix.snippet && (
+                    <div className="mt-2.5 rounded-lg bg-bg/80 border border-border overflow-hidden">
+                      <div className="flex items-center justify-between px-3 py-1.5 border-b border-border/60 text-[10px] font-mono text-text-secondary">
+                        <span>{fix.language || "fix snippet"}</span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(fix)}
+                          className="hover:text-primary transition inline-flex items-center gap-1"
+                        >
+                          {copiedId === fix.id ? <Check size={11} className="text-emerald" /> : null}
+                          {copiedId === fix.id ? "Copied" : "Copy snippet"}
+                        </button>
+                      </div>
+                      <pre className="p-3 text-[11px] sm:text-xs font-mono overflow-x-auto leading-relaxed">
+                        {fix.snippet.split("\n").map((line, idx) => (
+                          <div key={idx}>{renderHighlightedLine(line)}</div>
+                        ))}
+                      </pre>
+                    </div>
+                  )}
                 </div>
-                <pre className="text-[11px] sm:text-[13px] font-mono overflow-x-auto py-2 max-w-full">
-                  {fix.snippet.split("\n").map((line, idx) => (
-                    <DiffLine key={idx} line={line} />
-                  ))}
-                </pre>
-              </div>
-            </motion.div>
-          ))}
+              </motion.div>
+            );
+          })}
         </div>
       </div>
     </section>

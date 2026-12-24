@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, AuthError } from "@/lib/auth-server";
 import { requireAdmin } from "@/lib/admin";
-import { getAuditForAdmin, deleteAuditRecord, logAuditRecord } from "@/lib/audit-log";
+import { extractAuditHistoryMeta, getAuditForAdmin, deleteAuditRecord, logAuditRecord } from "@/lib/audit-log";
 import { logAdminAction } from "@/lib/admin-log";
 import { runAudit } from "@/lib/analyze";
 
@@ -47,6 +47,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
         plan: existing.plan,
         score: result.overall,
         status: "success",
+        ...extractAuditHistoryMeta(result),
       });
       await logAdminAction(identity.email || "unknown", "rerun_audit", existing.url, `score ${result.overall}`);
       return NextResponse.json({ ok: true, score: result.overall });

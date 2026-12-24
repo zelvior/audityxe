@@ -3,7 +3,7 @@ import { waitUntil } from "@vercel/functions";
 import { runAudit } from "@/lib/analyze";
 import { refundWeeklyFeatureUsage } from "@/lib/rate-limit";
 import { saveLastAuditScore } from "@/lib/badge-store";
-import { logAuditRecord } from "@/lib/audit-log";
+import { extractAuditHistoryMeta, logAuditRecord } from "@/lib/audit-log";
 import { resolveAuditRequest } from "@/lib/audit-request";
 import { createAuditJob, appendJobProgress, completeAuditJob, failAuditJob } from "@/lib/audit-jobs";
 import { sendAuditPush } from "@/lib/push";
@@ -93,6 +93,7 @@ export async function POST(req: NextRequest) {
           await refundWeeklyFeatureUsage(identity.uid, "pagespeed").catch(() => {});
         }
         await saveLastAuditScore(result.url, result.overall).catch(() => {});
+        const historyMeta = extractAuditHistoryMeta(result);
         logAuditRecord({
           url: result.url,
           uid: identity?.uid || null,
@@ -100,6 +101,7 @@ export async function POST(req: NextRequest) {
           plan,
           score: result.overall,
           status: "success",
+          ...historyMeta,
         }).catch(() => {});
 
         await completeAuditJob(jobId, { ...result, _usage: { used, limit, remaining, plan }, pageSpeedLockReason });

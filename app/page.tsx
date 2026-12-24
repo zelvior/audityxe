@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertTriangle, Lock, Zap } from "lucide-react";
+import { AlertTriangle, Lock, Share2, Zap } from "lucide-react";
 import Link from "next/link";
 import Footer from "@/components/Footer";
 import Header from "@/components/Header";
@@ -11,6 +11,8 @@ import TrustSection from "@/components/TrustSection";
 import ScanProgress from "@/components/ScanProgress";
 import ScoreCard from "@/components/ScoreCard";
 import DiffFixes from "@/components/DiffFixes";
+import ReportFilterBar, { FindingFilter } from "@/components/ReportFilterBar";
+import ReauditDiffCard from "@/components/ReauditDiffCard";
 import PromoKit from "@/components/PromoKit";
 import CompetitorBattle from "@/components/CompetitorBattle";
 import AuditModules from "@/components/AuditModules";
@@ -20,6 +22,8 @@ import VerifyEmailBanner from "@/components/VerifyEmailBanner";
 import Onboarding from "@/components/Onboarding";
 import { SCAN_STEPS } from "@/lib/constants";
 import { AuditResult } from "@/lib/types";
+import { decodeSharedReport } from "@/lib/share-report";
+import { diffAuditResults, AuditDiffResult } from "@/lib/audit-diff";
 import { useAuth } from "@/context/AuthContext";
 import { PLANS, PlanId } from "@/lib/plans";
 import { fetchJson } from "@/lib/fetch-json";
@@ -73,15 +77,70 @@ export default function Home() {
   // (badge "verify this score" deep link), so it's fine for it to only
   // populate after mount instead of forcing the whole page dynamic.
   const [prefillUrl, setPrefillUrl] = useState<string | undefined>(undefined);
-  useEffect(() => {
-    const url = new URLSearchParams(window.location.search).get("url");
-    if (url) setPrefillUrl(url);
-  }, []);
   const [phase, setPhase] = useState<Phase>("idle");
   const [activeStep, setActiveStep] = useState(0);
   const [scanningUrl, setScanningUrl] = useState("");
   const [result, setResult] = useState<AuditResult | null>(null);
+  const [isSharedView, setIsSharedView] = useState(false);
+  const [findingFilter, setFindingFilter] = useState<FindingFilter>("all");
+  const [completedFixIds, setCompletedFixIds] = useState<string[]>([]);
+  const [reauditDiff, setReauditDiff] = useState<AuditDiffResult | null>(null);
+  const [isReauditing, setIsReauditing] = useState(false);
+  const [reauditError, setReauditError] = useState("");
   const [errorMsg, setErrorMsg] = useState("");
+
+  const handleAuditResult = (fresh: AuditResult, explicitPrevious?: AuditResult | null) => {
+    setFindingFilter("all");
+    setCompletedFixIds([]);
+    setIsSharedView(false);
+    const hostKey = fresh.url.toLowerCase();
+    let previous = explicitPrevious ?? null;
+    if (!previous && typeof window !== "undefined") {
+      try {
+        const stored = window.sessionStorage.getItem(`audityxe_prev:${hostKey}`);
+        if (stored) {
+          const parsedPrev = JSON.parse(stored) as AuditResult;
+          if (parsedPrev && typeof parsedPrev.overall === "number" && Array.isArray(parsedPrev.modules)) {
+            previous = parsedPrev;
+          }
+        }
+      } catch {
+        /* ignore storage errors */
+      }
+    }
+    if (previous && previous.url.toLowerCase() === hostKey) {
+      setReauditDiff(diffAuditResults(previous, fresh));
+    } else {
+      setReauditDiff(null);
+    }
+    if (typeof window !== "undefined") {
+      try {
+        window.sessionStorage.setItem(`audityxe_prev:${hostKey}`, JSON.stringify(fresh));
+      } catch {
+        /* quota exceeded — ignore */
+      }
+    }
+    setResult(fresh);
+  };
+
+  const handleToggleFixComplete = (id: string) => {
+    setCompletedFixIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  };
+
+  // Read ?url= and #r=... client-side only so this page stays 100% static/SSR'd.
+  useEffect(() => {
+    const url = new URLSearchParams(window.location.search).get("url");
+    if (url) setPrefillUrl(url);
+    const hash = window.location.hash || "";
+    if (hash.startsWith("#r=")) {
+      const decoded = decodeSharedReport(hash);
+      if (decoded) {
+        setResult(decoded);
+        setIsSharedView(true);
+        setPhase("results");
+      }
+    }
+  }, []);
   const [rateLimited, setRateLimited] = useState<{ plan: PlanId; limit: number } | null>(null);
   const stepTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -141,7 +200,7 @@ export default function Home() {
       if (poll.data.status === "done" && poll.data.result) {
         if (jobPollRef.current) clearInterval(jobPollRef.current);
         setActiveStep(SCAN_STEPS.length - 1);
-        setResult(poll.data.result);
+        handleAuditResult(poll.data.result);
         setBackgroundJob(null);
         setPhase("results");
       } else if (poll.data.status === "error") {
@@ -203,6 +262,14 @@ export default function Home() {
     setActiveStep(0);
     setScanningUrl(url.trim());
     setResult(null);
+    setIsSharedView(false);
+    setReauditDiff(null);
+    setReauditError("");
+    setFindingFilter("all");
+    setCompletedFixIds([]);
+    if (typeof window !== "undefined" && window.location.hash.startsWith("#r=")) {
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
     setErrorMsg("");
     setRateLimited(null);
     setBackgroundJob(null);
@@ -290,13 +357,51 @@ export default function Home() {
       }
 
       setActiveStep(SCAN_STEPS.length - 1);
-      setResult(data);
+      handleAuditResult(data);
       setPhase("results");
     } catch {
       if (stepTimerRef.current) clearInterval(stepTimerRef.current);
       if (jobPollRef.current) clearInterval(jobPollRef.current);
       setErrorMsg("Network error while fetching that site. Check the URL and try again.");
       setPhase("error");
+    }
+  }
+
+  async function handleReauditCompare() {
+    if (!result || isReauditing || !user || needsEmailVerification) return;
+    const previousSnapshot = result;
+    setIsReauditing(true);
+    setReauditError("");
+    try {
+      const token = await getToken();
+      if (!token) {
+        setReauditError("Your session expired. Please sign in again to re-audit.");
+        return;
+      }
+      const { ok, data, error } = await fetchJson<AuditResult & { code?: string; plan?: PlanId; limit?: number }>(
+        "/api/audit",
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({
+            url: previousSnapshot.url,
+            confirmPageSpeed: wantsPageSpeed,
+            crawlMode,
+          }),
+        }
+      );
+      if (!ok || !data) {
+        setReauditError(error || "Re-audit failed. Try again in a moment.");
+        return;
+      }
+      handleAuditResult(data, previousSnapshot);
+    } catch {
+      setReauditError("Network error while re-auditing. Check your connection and try again.");
+    } finally {
+      setIsReauditing(false);
     }
   }
 
@@ -439,7 +544,32 @@ export default function Home() {
             animate={{ opacity: 1 }}
             transition={{ duration: 0.4 }}
           >
-            {result._usage && (
+            {isSharedView && (
+              <div className="px-4 sm:px-6 max-w-4xl mx-auto pt-6 pb-1">
+                <div className="glass rounded-card p-3.5 border border-primary/30 bg-primary/5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <p className="text-xs text-text-secondary flex items-center gap-2">
+                    <Share2 size={14} className="text-primary shrink-0" />
+                    Viewing a shared read-only audit report (encoded in URL fragment — zero server storage).
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (typeof window !== "undefined") {
+                        window.history.replaceState(null, "", window.location.pathname);
+                      }
+                      setPrefillUrl(result.url);
+                      setResult(null);
+                      setIsSharedView(false);
+                      setPhase("idle");
+                    }}
+                    className="text-xs font-mono text-primary hover:underline self-start sm:self-auto shrink-0"
+                  >
+                    Run fresh audit →
+                  </button>
+                </div>
+              </div>
+            )}
+            {result._usage && !isSharedView && (
               <div className="px-4 sm:px-6 max-w-4xl mx-auto -mb-2 pt-6">
                 <p className="text-[11px] font-mono text-text-secondary/70 flex items-center gap-1.5">
                   <Lock size={11} />
@@ -451,13 +581,39 @@ export default function Home() {
                 </p>
               </div>
             )}
-            <ScoreCard result={result} />
+            {reauditError && (
+              <div className="px-4 sm:px-6 max-w-4xl mx-auto pt-4">
+                <div className="rounded-card border border-rose/30 bg-rose/10 px-4 py-2.5 text-xs text-rose">
+                  {reauditError}
+                </div>
+              </div>
+            )}
+            <ScoreCard
+              result={result}
+              completedFixIds={completedFixIds}
+              isSharedView={isSharedView}
+              isReauditing={isReauditing}
+              onReauditCompare={user && !needsEmailVerification ? handleReauditCompare : undefined}
+            />
+            {reauditDiff && (
+              <ReauditDiffCard diff={reauditDiff} onDismiss={() => setReauditDiff(null)} />
+            )}
+            <ReportFilterBar
+              result={result}
+              activeFilter={findingFilter}
+              onFilterChange={setFindingFilter}
+              completedFixIds={completedFixIds}
+            />
             <PerformanceMetrics result={result} />
             <RenderProof result={result} />
-            <AuditModules modules={result.modules} />
-            <DiffFixes result={result} />
-            <PromoKit result={result} />
-            <CompetitorBattle result={result} />
+            <AuditModules modules={result.modules} findingFilter={findingFilter} />
+            <DiffFixes
+              result={result}
+              completedFixIds={completedFixIds}
+              onToggleFixComplete={handleToggleFixComplete}
+            />
+            {!isSharedView && <PromoKit result={result} />}
+            {!isSharedView && <CompetitorBattle result={result} />}
           </motion.div>
         )}
       </AnimatePresence>

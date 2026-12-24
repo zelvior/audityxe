@@ -59,8 +59,18 @@ audityxe history [url]
   --psi-key <key>        Your own free Google PageSpeed Insights API key — adds
                           a real-browser Lighthouse pass, and enables the
                           real-user Core Web Vitals (CrUX) module.
-  --min-score <n>        Exit non-zero if the overall score is below <n> (0-100).
+  --min-score <n>        Exit non-zero if the overall score is below <n> (0-10).
                           This is what makes it usable as a CI gate.
+  --baseline <file>      Compare this run against a previously saved audit JSON
+                          file and show fixed items, regressions, and delta.
+  --fail-on-regression [delta]
+                          With --baseline or --diff, exit 1 on any regression
+                          or overall score drop greater than <delta> (default 0).
+  --diff <before> <after>
+                          Offline comparison of two saved audit JSON files.
+  --sarif <path>         Write SARIF 2.1.0 findings for GitHub Code Scanning.
+  --fix-prompt           Print a ready-to-paste AI fix prompt (Cursor/Claude/Copilot).
+  --export <path>        Write a versioned ExportPayload (schemaVersion 1.1).
   --track                Save this run's score locally (~/.audityxe/history.json)
                           so `audityxe history <url>` can show the trend.
   --json                 Print the full result as JSON.

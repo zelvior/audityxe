@@ -4,7 +4,7 @@ import { runAudit } from "@/lib/analyze";
 import { sendAuditPush } from "@/lib/push";
 import { refundWeeklyFeatureUsage } from "@/lib/rate-limit";
 import { saveLastAuditScore } from "@/lib/badge-store";
-import { logAuditRecord } from "@/lib/audit-log";
+import { extractAuditHistoryMeta, logAuditRecord } from "@/lib/audit-log";
 import { resolveAuditRequest } from "@/lib/audit-request";
 import { reportAbuse } from "@/lib/abuse/enforce";
 
@@ -65,6 +65,7 @@ export async function POST(req: NextRequest) {
     // Fire-and-forget: powers Audit Management / audit history / the
     // dashboard's audit-volume charts. Never blocks or fails the audit
     // response itself.
+    const historyMeta = extractAuditHistoryMeta(result);
     logAuditRecord({
       url: result.url,
       uid: identity?.uid || null,
@@ -72,6 +73,7 @@ export async function POST(req: NextRequest) {
       plan,
       score: result.overall,
       status: "success",
+      ...historyMeta,
     }).catch(() => {});
 
     waitUntil(sendAuditPush(identity?.uid, { hostname: safeHostname(result.url), ok: true, score: result.overall }));

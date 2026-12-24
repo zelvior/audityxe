@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/zelvior/audityxe/main/schemas/audit-export.schema.json",
+  "title": "Audityxe Audit Export Schema (v1.0 / v1.1)",
+  "description": "Versioned JSON schema exported by Audityxe web app (Download JSON) and CLI (--json).",
+  "type": "object",
+  "required": ["schemaVersion", "meta", "overall", "verdict", "categories", "summary", "modules", "fixes"],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "enum": ["1.0", "1.1"],
+      "description": "Semantic schema version for downstream parsers."
+    },
+    "meta": {
+      "type": "object",
+      "required": ["tool", "generatedAt", "url", "crawlMode"],
+      "properties": {
+        "tool": { "type": "string", "const": "Audityxe" },
+        "generatedAt": { "type": "string", "format": "date-time" },
+        "url": { "type": "string", "minLength": 1 },
+        "crawlMode": { "type": "string", "enum": ["fast", "deep", "max", "ultra"] },
+        "schemaUrl": { "type": "string", "format": "uri" }
+      },
+      "additionalProperties": true
+    },
+    "overall": { "type": "number", "minimum": 0, "maximum": 10 },
+    "securityGrade": {
+      "type": ["string", "null"],
+      "enum": ["A+", "A", "B", "C", "D", "F", null],
+      "description": "Deterministic security posture grade (A+ to F)."
+    },
+    "scoringMethodology": { "type": ["string", "null"] },
+    "verdict": { "type": "string" },
+    "categories": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["key", "label", "score"],
+        "properties": {
+          "key": { "type": "string", "enum": ["security", "seo", "uiux", "cro", "messaging", "brand"] },
+          "label": { "type": "string" },
+          "score": { "type": "number", "minimum": 0, "maximum": 10 },
+          "findings": { "type": "array" },
+          "metrics": { "type": "object" }
+        }
+      }
+    },
+    "summary": {
+      "type": "object",
+      "required": ["modulesAudited", "modulesGood", "modulesWarning", "modulesCritical", "findings"],
+      "properties": {
+        "modulesAudited": { "type": "integer", "minimum": 0 },
+        "modulesGood": { "type": "integer", "minimum": 0 },
+        "modulesWarning": { "type": "integer", "minimum": 0 },
+        "modulesCritical": { "type": "integer", "minimum": 0 },
+        "findings": {
+          "type": "object",
+          "required": ["pass", "warn", "fail", "unverified"],
+          "properties": {
+            "pass": { "type": "integer", "minimum": 0 },
+            "warn": { "type": "integer", "minimum": 0 },
+            "fail": { "type": "integer", "minimum": 0 },
+            "unverified": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "failsBySeverity": {
+          "type": "object",
+          "properties": {
+            "critical": { "type": "integer", "minimum": 0 },
+            "high": { "type": "integer", "minimum": 0 },
+            "medium": { "type": "integer", "minimum": 0 },
+            "low": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "fixesGenerated": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "siteContext": {
+      "type": ["object", "null"],
+      "properties": {
+        "siteType": { "type": "string" },
+        "label": { "type": "string" },
+        "reasons": { "type": "array", "items": { "type": "string" } },
+        "confidence": { "type": "string", "enum": ["high", "medium", "low"] }
+      }
+    },
+    "modules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "label", "status", "summary", "findings"],
+        "properties": {
+          "id": { "type": "string" },
+          "label": { "type": "string" },
+          "status": { "type": "string", "enum": ["good", "warning", "critical"] },
+          "score": { "type": ["number", "null"] },
+          "summary": { "type": "string" },
+          "findings": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["label", "status", "unverifiable", "detail"],
+              "properties": {
+                "label": { "type": "string" },
+                "status": { "type": "string", "enum": ["pass", "warn", "fail"] },
+                "severity": { "type": ["string", "null"], "enum": ["critical", "high", "medium", "low", null] },
+                "unverifiable": { "type": "boolean" },
+                "confidence": { "type": ["string", "null"] },
+                "detail": { "type": "string" },
+                "evidence": { "type": ["string", "null"] }
+              }
+            }
+          }
+        }
+      }
+    },
+    "fixes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "category", "target", "problem", "evidence", "fix"],
+        "properties": {
+          "id": { "type": "string" },
+          "category": { "type": "string" },
+          "target": { "type": "string" },
+          "problem": { "type": "string" },
+          "evidence": { "type": "string" },
+          "fix": { "type": "string" },
+          "snippet": { "type": "string" },
+          "language": { "type": "string" }
+        }
+      }
+    },
+    "banner": { "type": "object" },
+    "performance": { "type": "object" },
+    "crux": { "type": "object" },
+    "promo": { "type": "object" },
+    "competitor": { "type": ["object", "null"] },
+    "usage": { "type": ["object", "null"] }
+  }
+}
