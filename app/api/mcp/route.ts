@@ -1,17 +1,12 @@
-import { handleHostedMcpRequest } from "@/lib/mcp-hosted";
+import { createMcpRoute } from "@/lib/mcp-route";
+import { prodGatewayDeps } from "@/lib/mcp-deps";
 
-// Stateless MCP endpoint (Streamable HTTP). Discovery tools only; audits run locally.
+// Hosted MCP endpoint. Every request needs an OAuth access token, passes a rate limit,
+// and is then handed to the stateless MCP transport. Discovery tools only; audits run locally.
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-export async function POST(req: Request) {
-  return handleHostedMcpRequest(req);
-}
-
-export async function GET(req: Request) {
-  return handleHostedMcpRequest(req);
-}
-
-export async function DELETE(req: Request) {
-  return handleHostedMcpRequest(req);
-}
+const route = createMcpRoute(prodGatewayDeps);
+export const POST = route.POST;
+export const GET = route.GET;
+export const DELETE = route.DELETE;
