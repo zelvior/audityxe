@@ -76,5 +76,7 @@ a local test site.
 ## Notes
 
 - Audits are read-only. Neither tool modifies the audited site.
-- `audityxe-cli` is linked from `../cli` during development. Before publishing `audityxe-mcp` to npm,
-  switch that dependency to a published `audityxe-cli` version.
+- `audityxe-cli` is linked from `../cli` during development. npm publishing is blocked until
+  `audityxe-cli` 1.4.0 (this repository's engine) is published, because the registry's latest
+  release (1.3.1) has a different engine. `npm publish` runs `scripts/check-publishable.js` and
+  refuses to publish while any dependency is a local path.
