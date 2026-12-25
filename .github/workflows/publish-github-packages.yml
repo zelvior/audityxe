@@ -1,11 +1,15 @@
 name: Publish to GitHub Packages
 
-# Manual only. Publishes a scoped copy of the CLI to npm.pkg.github.com (GitHub Packages).
+# Publishes a scoped copy of the CLI to npm.pkg.github.com (GitHub Packages).
 # The public npm package keeps its name (audityxe-cli). Only this workflow's copy is renamed,
 # and only in the build directory, so the repository files do not change.
 # Uses the workflow's own GITHUB_TOKEN (packages: write). No personal token is stored.
 
 on:
+  # Pushing a tag named publish-cli-<version> publishes that version. The tag's commit must
+  # contain this file.
+  push:
+    tags: ["publish-cli-v*"]
   workflow_dispatch:
     inputs:
       dry_run:
@@ -49,7 +53,7 @@ jobs:
         working-directory: cli
         run: npm pack --dry-run
       - name: Publish
-        if: ${{ !inputs.dry_run }}
+        if: ${{ github.event_name == 'push' || !inputs.dry_run }}
         working-directory: cli
         run: npm publish --access public
         env:
