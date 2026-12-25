@@ -1,0 +1,41 @@
+name: Publish to GitHub Packages
+
+# Manual only. Publishes one package to npm.pkg.github.com (GitHub Packages) using
+# the workflow's own GITHUB_TOKEN, which needs the packages: write permission below.
+# No personal access token is stored anywhere.
+
+on:
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Which package to publish"
+        required: true
+        type: choice
+        options: [cli]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    name: Publish ${{ inputs.package }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ inputs.package }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          registry-url: https://npm.pkg.github.com
+          scope: "@zelvior"
+      - run: npm ci
+      - run: npm run build
+      - name: Dry-run pack (shows what would be published)
+        run: npm pack --dry-run
+      - name: Publish
+        run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
