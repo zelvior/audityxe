@@ -1,0 +1,56 @@
+name: Publish to GitHub Packages
+
+# Manual only. Publishes a scoped copy of the CLI to npm.pkg.github.com (GitHub Packages).
+# The public npm package keeps its name (audityxe-cli). Only this workflow's copy is renamed,
+# and only in the build directory, so the repository files do not change.
+# Uses the workflow's own GITHUB_TOKEN (packages: write). No personal token is stored.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only build and pack; do not publish"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish-cli:
+    name: Publish @zelvior/audityxe-cli
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          registry-url: https://npm.pkg.github.com
+          scope: "@zelvior"
+      - name: Install and build
+        working-directory: cli
+        run: |
+          npm ci
+          npm run build
+      - name: Set the scoped name for GitHub Packages (build copy only)
+        working-directory: cli
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            p.name = "@zelvior/audityxe-cli";
+            p.publishConfig = { registry: "https://npm.pkg.github.com" };
+            fs.writeFileSync("package.json", JSON.stringify(p, null, 2) + "\n");
+          '
+          node -p 'require("./package.json").name'
+      - name: Dry-run pack (shows exactly what would be published)
+        working-directory: cli
+        run: npm pack --dry-run
+      - name: Publish
+        if: ${{ !inputs.dry_run }}
+        working-directory: cli
+        run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
