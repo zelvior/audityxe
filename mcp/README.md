@@ -41,6 +41,22 @@ Requires Node.js 18.17 or newer.
 claude mcp add audityxe -- npx -y audityxe-mcp
 ```
 
+**Install straight from GitHub** (use this until the package is on npm):
+
+```json
+{
+  "mcpServers": {
+    "audityxe": {
+      "command": "npx",
+      "args": ["-y", "git+https://github.com/zelvior/audityxe.git#mcp-v1.0.0"]
+    }
+  }
+}
+```
+
+`mcp-v1.0.0` is a tag whose tree is this `mcp/` directory, with the CLI pinned to a fixed commit.
+Installing runs the build (`prepare`), so the first start takes longer.
+
 **From a source checkout** (this repository):
 
 ```
