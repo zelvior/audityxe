@@ -1730,7 +1730,8 @@ export interface AuditOptions {
   psiByokKey?: string | null;
   cruxByokKey?: string | null;
   crawlMode?: "fast" | "deep" | "max" | "ultra";
-  onProgress?: (step: string) => void;
+  /** Real milestone events. `stage` indexes SCAN_STEPS (0-based) and only moves forward. */
+  onProgress?: (step: string, stage?: number) => void;
   /** Allow localhost in local test suites only; false in production. */
   allowLocal?: boolean;
 }
@@ -1798,9 +1799,9 @@ export async function runAudit(
   const includePromo = options.includePromo ?? true;
   const includePageSpeed = options.includePageSpeed ?? true;
   const crawlMode = resolveAuditMode(options.crawlMode);
-  const report = (step: string) => {
+  const report = (step: string, stage?: number) => {
     try {
-      options.onProgress?.(step);
+      options.onProgress?.(step, stage);
     } catch {
       /* ignore */
     }
@@ -1813,7 +1814,7 @@ export async function runAudit(
     const origin = parsed.origin;
 
     const allowLocal = options.allowLocal ?? false;
-    report(`Fetching ${host} and reading HTTP headers & redirect chain…`);
+    report(`Fetching ${host} and reading HTTP headers & redirect chain…`, 0);
     const snapshot = await fetchPageSnapshot(normalizedUrl, 12000, allowLocal);
     if (snapshot.error && snapshot.statusCode === 0) {
       throw new Error(`Failed to fetch ${host}: ${snapshot.error}`);
@@ -1824,7 +1825,7 @@ export async function runAudit(
     const finalHost = finalParsed.hostname;
     const isHomepage = finalParsed.pathname === "/" || finalParsed.pathname === "";
 
-    report(`Page fetched (${snapshot.ttfbMs}ms TTFB) — running security, TLS, DNS, SEO, and DOM audits…`);
+    report(`Page fetched (${snapshot.ttfbMs}ms TTFB) — running security, TLS, DNS, SEO, and DOM audits…`, 1);
     const htmlAnalysis = analyzeHtmlStructureAndContent(html, snapshot.headers["x-robots-tag"] || null);
     const siteContextPrelim = detectSiteContext(snapshot.finalUrl, html, isHomepage);
 
@@ -1867,6 +1868,7 @@ export async function runAudit(
       buildTechnicalAndSeoModules(snapshot.finalUrl, html, htmlAnalysis, crawlMode, allowLocal),
       robotsTxtPromise,
     ]);
+    report(`Security, TLS, DNS, email, SEO and DOM audits finished.`, 2);
 
     const { module: siteContextMod, context: siteContext } = buildSiteContextModule(
       snapshot.finalUrl,
@@ -1917,6 +1919,7 @@ export async function runAudit(
       lighthouseSeoScore: pageSpeed.fetched ? pageSpeed.seoScore : null,
       lighthouseDesktopPerfScore: pageSpeed.fetched ? pageSpeed.desktopPerformanceScore ?? null : null,
     });
+    report(`Category scores calculated: overall ${overall}/10.`, 3);
 
     const baseFixes = buildFixesFromSnapshot(snapshot, securityBundle.htmlAnalysis, securityBundle.secHeaders, {
       tlsFailed: tlsRes.module.status === "critical" || tlsRes.module.status === "warning",
@@ -1949,7 +1952,9 @@ export async function runAudit(
       });
     }
     const fixes = [...baseFixes, ...extraFixes].slice(0, 8);
+    report(`Exact code fixes generated (${fixes.length}).`, 4);
 
+    report(`Writing the verdict and social banner…`, 5);
     const promo = buildVerdictAndPromo(host, overall, categories, includePromo);
 
     if (includePromo && options.byok) {

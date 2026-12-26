@@ -25,10 +25,37 @@ export interface NpmStatus {
   error: string | null;
 }
 
+export interface GithubPackageStatus {
+  package: string;
+  registry: "github-packages";
+  published: boolean;
+  latestVersion: string | null;
+  /** The release workflow run that performed the publish. Recorded, not live-queried. */
+  release: string;
+}
+
 export interface McpStatus {
   checkedAt: string;
   hosted: HostedStatus;
   npm: NpmStatus;
+  githubPackage: GithubPackageStatus;
+}
+
+export const GITHUB_PACKAGE = `@zelvior/${MCP_PACKAGE}`;
+
+/**
+ * The package is published to GitHub Packages by the publish-github-packages workflow.
+ * The GitHub Packages API needs auth this app does not have, so this records the last
+ * successful publish step (run for publish-mcp-v1.0.0, Publish = success) instead of a live lookup.
+ */
+export function getGithubPackageStatus(): GithubPackageStatus {
+  return {
+    package: GITHUB_PACKAGE,
+    registry: "github-packages",
+    published: true,
+    latestVersion: "1.0.0",
+    release: "publish-mcp-v1.0.0",
+  };
 }
 
 export interface StatusDeps {
@@ -117,5 +144,5 @@ export async function lookupNpmStatus(deps: StatusDeps = {}): Promise<NpmStatus>
 export async function getMcpStatus(deps: StatusDeps = {}): Promise<McpStatus> {
   const now = deps.now ?? Date.now;
   const [hosted, npm] = await Promise.all([probeHostedServer(now), lookupNpmStatus(deps)]);
-  return { checkedAt: new Date(now()).toISOString(), hosted, npm };
+  return { checkedAt: new Date(now()).toISOString(), hosted, npm, githubPackage: getGithubPackageStatus() };
 }

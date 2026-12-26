@@ -26,6 +26,7 @@ export async function GET(req: NextRequest, { params }: { params: { jobId: strin
   return NextResponse.json({
     status: job.status,
     progress: job.progress,
+    stage: typeof job.stage === "number" ? job.stage : null,
     hostname: job.hostname,
     result: job.status === "done" ? job.result : null,
     error: job.status === "error" ? job.error : null,

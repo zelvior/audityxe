@@ -82,10 +82,10 @@ export async function POST(req: NextRequest) {
           psiByokKey,
           cruxByokKey,
           crawlMode,
-          onProgress: (step) => {
+          onProgress: (step, stage) => {
             // Fire-and-forget on purpose — a slow/failed progress write
             // must never stall or fail the audit itself.
-            appendJobProgress(jobId, step).catch(() => {});
+            appendJobProgress(jobId, step, stage).catch(() => {});
           },
         });
 
