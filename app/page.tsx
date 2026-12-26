@@ -18,6 +18,7 @@ import CompetitorBattle from "@/components/CompetitorBattle";
 import AuditModules from "@/components/AuditModules";
 import PerformanceMetrics from "@/components/PerformanceMetrics";
 import AuditInsights from "@/components/AuditInsights";
+import AutoPrPanel from "@/components/AutoPrPanel";
 import RenderProof from "@/components/RenderProof";
 import VerifyEmailBanner from "@/components/VerifyEmailBanner";
 import Onboarding from "@/components/Onboarding";
@@ -614,6 +615,7 @@ export default function Home() {
               completedFixIds={completedFixIds}
               onToggleFixComplete={handleToggleFixComplete}
             />
+            {!isSharedView && user && !needsEmailVerification && <AutoPrPanel result={result} />}
             {!isSharedView && <PromoKit result={result} />}
             {!isSharedView && <CompetitorBattle result={result} />}
           </motion.div>
