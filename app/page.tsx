@@ -17,6 +17,7 @@ import PromoKit from "@/components/PromoKit";
 import CompetitorBattle from "@/components/CompetitorBattle";
 import AuditModules from "@/components/AuditModules";
 import PerformanceMetrics from "@/components/PerformanceMetrics";
+import AuditInsights from "@/components/AuditInsights";
 import RenderProof from "@/components/RenderProof";
 import VerifyEmailBanner from "@/components/VerifyEmailBanner";
 import Onboarding from "@/components/Onboarding";
@@ -605,6 +606,7 @@ export default function Home() {
               completedFixIds={completedFixIds}
             />
             <PerformanceMetrics result={result} />
+            {!isSharedView && <AuditInsights result={result} />}
             <RenderProof result={result} />
             <AuditModules modules={result.modules} findingFilter={findingFilter} />
             <DiffFixes
