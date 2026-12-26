@@ -3,12 +3,15 @@ import { Timestamp, Transaction } from "firebase-admin/firestore";
 import { adminDb } from "./firebase/admin";
 import {
   CAPTCHA_MAX_ATTEMPTS,
+  CAPTCHA_POW_BITS,
   CAPTCHA_TTL_MS,
   answerDigest,
   digestsMatch,
   generateCode,
   newChallengeId,
+  newPowNonce,
   normalizeAnswer,
+  powValid,
   renderCaptchaSvg,
 } from "./captcha";
 
@@ -21,6 +24,8 @@ export interface IssuedCaptcha {
   id: string;
   svg: string;
   expiresAt: string;
+  /** Proof-of-work the client must solve before it submits the answer. */
+  pow: { nonce: string; bits: number };
 }
 
 export type CaptchaVerdict =
@@ -47,18 +52,25 @@ export async function issueCaptcha(now: number = Date.now()): Promise<IssuedCapt
   const secret = secretOrThrow();
   const id = newChallengeId();
   const code = generateCode();
+  const powNonce = newPowNonce();
   const expiresAt = now + CAPTCHA_TTL_MS;
   await adminDb()
     .collection(COLLECTION)
     .doc(docIdFor(id))
     .set({
       digest: answerDigest(code, id, secret),
+      powNonce,
       attempts: 0,
       used: false,
       expiresAt: Timestamp.fromMillis(expiresAt),
       expireAt: Timestamp.fromMillis(expiresAt + 60 * 60 * 1000),
     });
-  return { id, svg: renderCaptchaSvg(code), expiresAt: new Date(expiresAt).toISOString() };
+  return {
+    id,
+    svg: renderCaptchaSvg(code),
+    expiresAt: new Date(expiresAt).toISOString(),
+    pow: { nonce: powNonce, bits: CAPTCHA_POW_BITS },
+  };
 }
 
 export interface ChallengeState {
@@ -76,13 +88,15 @@ export function decideAttempt(
   state: ChallengeState,
   submittedDigest: string,
   hasAnswer: boolean,
-  now: number
+  now: number,
+  powOk: boolean = true
 ): { verdict: CaptchaVerdict; next: ChallengeState } {
   if (state.used) return { verdict: { ok: false, reason: "used" }, next: state };
   if (state.expiresAtMs <= now) return { verdict: { ok: false, reason: "expired" }, next: { ...state, used: true } };
   if (state.attempts >= CAPTCHA_MAX_ATTEMPTS) return { verdict: { ok: false, reason: "locked" }, next: { ...state, used: true } };
 
-  if (hasAnswer && digestsMatch(submittedDigest, state.digest)) {
+  // A missing or wrong proof-of-work counts as a failed attempt, even with the right answer.
+  if (powOk && hasAnswer && digestsMatch(submittedDigest, state.digest)) {
     return { verdict: { ok: true }, next: { ...state, used: true, attempts: state.attempts + 1 } };
   }
 
@@ -102,7 +116,8 @@ export function decideAttempt(
 export async function verifyCaptcha(
   challengeId: unknown,
   rawAnswer: unknown,
-  now: number = Date.now()
+  now: number = Date.now(),
+  powSolution: unknown = null
 ): Promise<CaptchaVerdict> {
   const secret = secretOrThrow();
   if (typeof challengeId !== "string" || challengeId.length < 8 || challengeId.length > 128) {
@@ -116,13 +131,14 @@ export async function verifyCaptcha(
     const snap = await tx.get(ref);
     if (!snap.exists) return { ok: false, reason: "unknown" };
     const data = snap.data()!;
+    const powOk = powValid(data.powNonce, powSolution);
     const state: ChallengeState = {
       digest: String(data.digest ?? ""),
       attempts: typeof data.attempts === "number" ? data.attempts : 0,
       used: data.used === true,
       expiresAtMs: data.expiresAt instanceof Timestamp ? data.expiresAt.toMillis() : 0,
     };
-    const { verdict, next } = decideAttempt(state, submittedDigest, normalized.length > 0, now);
+    const { verdict, next } = decideAttempt(state, submittedDigest, normalized.length > 0, now, powOk);
     if (next.used !== state.used || next.attempts !== state.attempts) {
       tx.update(ref, { used: next.used, attempts: next.attempts });
     }

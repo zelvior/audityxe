@@ -25,6 +25,8 @@ export interface AuditJobDoc {
   uid: string | null;
   status: AuditJobStatus;
   progress: string[];
+  /** Index into SCAN_STEPS of the latest real milestone. */
+  stage?: number;
   result: AuditResult | null;
   error: string | null;
   createdAt: string;
@@ -60,7 +62,7 @@ export async function createAuditJob(uid: string | null, hostname: string): Prom
   return { jobId: ref.id, token };
 }
 
-export async function appendJobProgress(jobId: string, step: string): Promise<void> {
+export async function appendJobProgress(jobId: string, step: string, stage?: number): Promise<void> {
   const db = adminDb();
   const ref = db.collection(COLLECTION).doc(jobId);
   // Firestore has no atomic "append with a cap" primitive, so this reads
@@ -74,7 +76,10 @@ export async function appendJobProgress(jobId: string, step: string): Promise<vo
   // unbounded — the last 40 steps are always more than enough to show
   // a meaningful live-activity feed.
   const next = [...existing, step].slice(-40);
-  await ref.update({ progress: next, updatedAt: new Date().toISOString() });
+  const update: Record<string, unknown> = { progress: next, updatedAt: new Date().toISOString() };
+  // Stages only move forward, so a late or duplicate event can't rewind the widget.
+  if (typeof stage === "number" && stage > (((snap.data() as AuditJobDoc).stage) ?? -1)) update.stage = stage;
+  await ref.update(update);
 }
 
 /**

@@ -10,13 +10,19 @@ const PROBE_TIMEOUT_MS = 8000;
 type Probe =
   | { state: "checking" }
   | { state: "up"; latencyMs: number; tools: number; version: string | null; checkedAt: string }
+  | { state: "auth"; status: number; latencyMs: number; checkedAt: string }
   | { state: "down"; error: string; checkedAt: string };
 
-type Npm =
+type Pkg =
   | { state: "checking" }
   | { state: "published"; version: string | null }
-  | { state: "not-published" }
-  | { state: "unknown"; error: string | null };
+  | { state: "unknown" };
+
+class HttpStatusError extends Error {
+  constructor(public status: number) {
+    super(`HTTP ${status}`);
+  }
+}
 
 async function rpc(method: string, params: unknown, id: number) {
   const res = await fetch(ENDPOINT, {
@@ -26,7 +32,7 @@ async function rpc(method: string, params: unknown, id: number) {
     body: JSON.stringify({ jsonrpc: "2.0", id, method, params }),
     signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw new HttpStatusError(res.status);
   const body = (await res.json()) as { result?: unknown; error?: { message?: string } };
   if (body.error) throw new Error(body.error.message ?? "JSON-RPC error");
   return body.result as any;
@@ -51,6 +57,15 @@ async function probeEndpoint(): Promise<Probe> {
       checkedAt: new Date().toISOString(),
     };
   } catch (err) {
+    // 401/403 means the server answered and enforces auth: it is reachable, not down.
+    if (err instanceof HttpStatusError && (err.status === 401 || err.status === 403)) {
+      return {
+        state: "auth",
+        status: err.status,
+        latencyMs: Math.round(performance.now() - started),
+        checkedAt: new Date().toISOString(),
+      };
+    }
     return {
       state: "down",
       error: err instanceof Error ? err.message : "Request failed",
@@ -59,18 +74,16 @@ async function probeEndpoint(): Promise<Probe> {
   }
 }
 
-async function loadNpm(): Promise<Npm> {
+async function loadPackage(): Promise<Pkg> {
   try {
     const res = await fetch(STATUS, { cache: "no-store", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
-    if (!res.ok) return { state: "unknown", error: `HTTP ${res.status}` };
-    const data = (await res.json()) as { npm?: { published: boolean | null; latestVersion: string | null; error: string | null } };
-    const npm = data.npm;
-    if (!npm) return { state: "unknown", error: null };
-    if (npm.published === true) return { state: "published", version: npm.latestVersion };
-    if (npm.published === false) return { state: "not-published" };
-    return { state: "unknown", error: npm.error };
-  } catch (err) {
-    return { state: "unknown", error: err instanceof Error ? err.message : null };
+    if (!res.ok) return { state: "unknown" };
+    const data = (await res.json()) as { githubPackage?: { published: boolean; latestVersion: string | null } };
+    const gp = data.githubPackage;
+    if (!gp) return { state: "unknown" };
+    return gp.published ? { state: "published", version: gp.latestVersion } : { state: "unknown" };
+  } catch {
+    return { state: "unknown" };
   }
 }
 
@@ -81,13 +94,13 @@ function Dot({ tone }: { tone: "ok" | "warn" | "bad" | "idle" }) {
 
 export default function McpLiveStatus() {
   const [probe, setProbe] = useState<Probe>({ state: "checking" });
-  const [npm, setNpm] = useState<Npm>({ state: "checking" });
+  const [pkg, setPkg] = useState<Pkg>({ state: "checking" });
 
   const refresh = useCallback(async () => {
     setProbe({ state: "checking" });
-    const [p, n] = await Promise.all([probeEndpoint(), loadNpm()]);
+    const [p, k] = await Promise.all([probeEndpoint(), loadPackage()]);
     setProbe(p);
-    setNpm(n);
+    setPkg(k);
   }, []);
 
   useEffect(() => {
@@ -101,18 +114,18 @@ export default function McpLiveStatus() {
       ? { tone: "idle" as const, text: "Checking the hosted endpoint…" }
       : probe.state === "up"
         ? { tone: "ok" as const, text: `Hosted endpoint is live · ${probe.latencyMs} ms · ${probe.tools} tools` }
-        : { tone: "bad" as const, text: `Hosted endpoint is unreachable (${probe.error})` };
+        : probe.state === "auth"
+          ? { tone: "ok" as const, text: `Hosted endpoint is reachable and requires an API key (HTTP ${probe.status}) · ${probe.latencyMs} ms` }
+          : { tone: "bad" as const, text: `Hosted endpoint is unreachable (${probe.error})` };
 
   const npmLine =
-    npm.state === "checking"
-      ? { tone: "idle" as const, text: "Checking the npm package…" }
-      : npm.state === "published"
-        ? { tone: "ok" as const, text: `npm package audityxe-mcp is published${npm.version ? ` (v${npm.version})` : ""}` }
-        : npm.state === "not-published"
-          ? { tone: "warn" as const, text: "npm package audityxe-mcp is not published yet. Use the source steps below." }
-          : { tone: "idle" as const, text: "npm registry status unavailable right now." };
+    pkg.state === "checking"
+      ? { tone: "idle" as const, text: "Checking the package…" }
+      : pkg.state === "published"
+        ? { tone: "ok" as const, text: `Package @zelvior/audityxe-mcp is published to GitHub Packages${pkg.version ? ` (v${pkg.version})` : ""}` }
+        : { tone: "idle" as const, text: "Package status unavailable right now." };
 
-  const checkedAt = probe.state === "up" || probe.state === "down" ? new Date(probe.checkedAt).toLocaleTimeString() : null;
+  const checkedAt = probe.state === "checking" ? null : new Date(probe.checkedAt).toLocaleTimeString();
 
   return (
     <section aria-labelledby="live-status" className="glass rounded-card p-4 sm:p-5 mb-10">

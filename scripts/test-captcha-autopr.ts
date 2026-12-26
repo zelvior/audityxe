@@ -13,7 +13,7 @@ import { ChallengeState, decideAttempt } from "../lib/captcha-store";
 import {
   headBranchFor,
   parseAllowedRepos,
-  parseAutoPrRequest,
+  parseAutoFixRequest,
   parseInstallationId,
   repoAllowed,
 } from "../lib/auto-pr-policy";
@@ -67,6 +67,13 @@ async function run() {
 
   // ---- attempt state machine ----
   const digest = d1;
+  // A right answer without a valid proof-of-work is a failed attempt, and it uses up the limit.
+  const noPow = decideAttempt(state(digest), digest, true, NOW, false);
+  assert.equal(noPow.verdict.ok, false, "missing proof-of-work fails even with the right answer");
+  assert.equal(noPow.next.attempts, 1, "the failed proof counts as an attempt");
+  assert.equal(noPow.next.used, false, "the challenge stays open until the limit");
+  const withPow = decideAttempt(state(digest), digest, true, NOW, true);
+  assert.equal(withPow.verdict.ok, true, "right answer with a valid proof passes");
   const wrong = answerDigest("WRONGX", "challenge-one-xyz", SECRET);
 
   let r = decideAttempt(state(digest), digest, true, NOW);
@@ -119,27 +126,26 @@ async function run() {
     captchaAnswer: "ABC23K",
     owner: "zelvior",
     repo: "audityxe",
-    title: "  Fix headers  ",
-    body: "Body",
-    files: [{ path: "public/_headers", content: "/*\n  X-Frame-Options: DENY\n" }],
+    auditJobId: "Ab3dEf7hIj9kLm2nOp4q",
+    auditToken: "0123456789abcdef".repeat(3),
   };
-  const ok = parseAutoPrRequest(valid);
+  const ok = parseAutoFixRequest(valid);
   assert.ok(ok.ok);
   if (ok.ok) {
     assert.equal(ok.value.baseBranch, "main", "base branch defaults to main");
-    assert.equal(ok.value.title, "Fix headers", "title is trimmed");
+    assert.equal(ok.value.auditJobId, valid.auditJobId);
   }
-  assert.equal(parseAutoPrRequest(null).ok, false);
-  assert.equal(parseAutoPrRequest([]).ok, false);
-  assert.equal(parseAutoPrRequest({ ...valid, owner: "../etc" }).ok, false, "owner is validated");
-  assert.equal(parseAutoPrRequest({ ...valid, captchaId: undefined }).ok, false, "captcha is required");
-  assert.equal(parseAutoPrRequest({ ...valid, title: "   " }).ok, false, "blank title rejected");
-  assert.equal(parseAutoPrRequest({ ...valid, baseBranch: "main..evil" }).ok, false, "branch traversal rejected");
-  assert.equal(parseAutoPrRequest({ ...valid, files: [] }).ok, false, "at least one file");
-  assert.equal(parseAutoPrRequest({ ...valid, files: Array.from({ length: 21 }, (_, i) => ({ path: `f${i}.txt`, content: "x" })) }).ok, false, "max 20 files");
-  assert.equal(parseAutoPrRequest({ ...valid, files: [{ path: "../secrets", content: "x" }] }).ok, false, "path traversal rejected");
-  assert.equal(parseAutoPrRequest({ ...valid, files: [{ path: "/etc/passwd", content: "x" }] }).ok, false, "absolute path rejected");
-  assert.equal(parseAutoPrRequest({ ...valid, files: [{ path: "a.txt", content: "x".repeat(200_001) }] }).ok, false, "oversized file rejected");
+  assert.equal(parseAutoFixRequest(null).ok, false);
+  assert.equal(parseAutoFixRequest([]).ok, false);
+  assert.equal(parseAutoFixRequest({ ...valid, owner: "../etc" }).ok, false, "owner is validated");
+  assert.equal(parseAutoFixRequest({ ...valid, captchaId: undefined }).ok, false, "captcha is required");
+  assert.equal(parseAutoFixRequest({ ...valid, baseBranch: "main..evil" }).ok, false, "branch traversal rejected");
+  assert.equal(parseAutoFixRequest({ ...valid, auditJobId: undefined }).ok, false, "audit reference is required");
+  assert.equal(parseAutoFixRequest({ ...valid, auditToken: "short" }).ok, false, "malformed audit token rejected");
+  // The client can no longer supply PR text or files; they are ignored, never trusted.
+  const withFiles = parseAutoFixRequest({ ...valid, title: "x", files: [{ path: "../secrets", content: "x" }] });
+  assert.ok(withFiles.ok, "extra fields are ignored");
+  if (withFiles.ok) assert.equal("files" in withFiles.value, false);
 
   const branch = headBranchFor(new Date("2026-12-24T10:20:30.456Z"), "AB-12cd_ef99");
   assert.equal(branch, "audityxe/auto-fix-20261224-102030-ab12cdef");

@@ -4,28 +4,9 @@ import { CAPTCHA_ALPHABET, CAPTCHA_LENGTH } from "./captcha-alphabet";
 // make the form friendlier. The server in app/api/github/auto-pr re-checks everything, and
 // the server is the authority.
 
-export const AUTO_PR_MAX_FILES = 20;
-export const AUTO_PR_MAX_FILE_CHARS = 200_000;
-export const AUTO_PR_MAX_TITLE = 256;
-
-export interface AutoPrFileDraft {
-  path: string;
-  content: string;
-}
-
-export interface AutoPrDraft {
-  owner: string;
-  repo: string;
-  baseBranch: string;
-  title: string;
-  body: string;
-  files: AutoPrFileDraft[];
-}
-
 const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
 const REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
 const BRANCH_RE = /^[A-Za-z0-9._/-]{1,120}$/;
-const PATH_RE = /^[A-Za-z0-9._/-]{1,300}$/;
 const CAPTCHA_RE = new RegExp(`^[${CAPTCHA_ALPHABET}]{${CAPTCHA_LENGTH}}$`);
 
 /** Accepts "owner/repo" or a github.com URL, returns the parts or null. */
@@ -39,25 +20,12 @@ export function parseRepoInput(raw: string): { owner: string; repo: string } | n
   return { owner, repo };
 }
 
-/** Returns human-readable problems. An empty array means the draft can be submitted. */
-export function validateDraft(d: AutoPrDraft, captchaAnswer: string): string[] {
+/** Returns human-readable problems. An empty array means the request can be submitted. */
+export function validateAutoFixForm(repoInput: string, baseBranch: string, captchaAnswer: string): string[] {
   const errors: string[] = [];
-  if (!parseRepoInput(`${d.owner}/${d.repo}`)) errors.push("Enter a valid repository, e.g. owner/repo.");
-  if (!BRANCH_RE.test(d.baseBranch) || d.baseBranch.includes("..")) errors.push("The base branch name is not valid.");
-  if (!d.title.trim()) errors.push("Add a PR title.");
-  if (d.title.length > AUTO_PR_MAX_TITLE) errors.push(`The title must be ${AUTO_PR_MAX_TITLE} characters or fewer.`);
-  if (d.body.length > 65_536) errors.push("The PR description is too long.");
-  if (d.files.length === 0) errors.push("Add at least one file.");
-  if (d.files.length > AUTO_PR_MAX_FILES) errors.push(`A PR can change at most ${AUTO_PR_MAX_FILES} files.`);
-  d.files.forEach((f, i) => {
-    const n = i + 1;
-    if (!PATH_RE.test(f.path) || f.path.startsWith("/") || f.path.includes("..") || f.path.includes("//")) {
-      errors.push(`File ${n}: the path is not valid (use letters, digits, . _ - and /).`);
-    }
-    if (!f.content.trim()) errors.push(`File ${n}: the content is empty.`);
-    if (f.content.length > AUTO_PR_MAX_FILE_CHARS) errors.push(`File ${n}: the content is too large.`);
-  });
-  if (!CAPTCHA_RE.test(captchaAnswer.toUpperCase().replace(/[\s-]/g, ""))) errors.push("Type the 6 characters shown in the captcha.");
+  if (!parseRepoInput(repoInput)) errors.push("Enter a valid repository, e.g. owner/repo.");
+  if (!BRANCH_RE.test(baseBranch) || baseBranch.includes("..")) errors.push("The base branch name is not valid.");
+  if (!CAPTCHA_RE.test(captchaAnswer.toUpperCase().replace(/[\s-]/g, ""))) errors.push("Type the characters shown in the captcha.");
   return errors;
 }
 
@@ -66,14 +34,29 @@ export function captchaImageSrc(svg: string): string {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }
 
-/** Default PR description built from the audit's own findings. Plain text only. */
-export function defaultPrBody(host: string, problems: string[]): string {
-  const list = problems.slice(0, 15).map((p) => `- ${p}`).join("\n");
-  return [
-    `Automated fix suggestions from Audityxe for ${host}.`,
-    "",
-    list || "- See the audit report for details.",
-    "",
-    "Review every change before merging. The bot does not merge.",
-  ].join("\n");
+/**
+ * Finds a proof-of-work solution: a short string s where sha256(`${nonce}:${s}`) starts with
+ * `bits` zero bits. It yields to the event loop regularly so the page stays responsive.
+ * Mirrors powValid in lib/captcha.ts.
+ */
+export async function solvePow(nonce: string, bits: number, subtle: SubtleCrypto = globalThis.crypto.subtle): Promise<string> {
+  const enc = new TextEncoder();
+  for (let i = 0; ; i++) {
+    const candidate = i.toString(36);
+    const digest = new Uint8Array(await subtle.digest("SHA-256", enc.encode(`${nonce}:${candidate}`)));
+    if (leadingZeroBits(digest) >= bits) return candidate;
+    if (i % 500 === 499) await new Promise((r) => setTimeout(r, 0));
+  }
+}
+
+export function leadingZeroBits(bytes: Uint8Array): number {
+  let n = 0;
+  for (const b of bytes) {
+    if (b === 0) {
+      n += 8;
+      continue;
+    }
+    return n + Math.clz32(b) - 24;
+  }
+  return n;
 }

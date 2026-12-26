@@ -6,13 +6,15 @@
 // Only an HMAC of the answer is ever stored, so a leaked challenge record cannot be
 // replayed without the server secret.
 
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
 import { CAPTCHA_ALPHABET, CAPTCHA_LENGTH } from "./captcha-alphabet";
 export { CAPTCHA_ALPHABET, CAPTCHA_LENGTH };
 export const CAPTCHA_MAX_ATTEMPTS = 3;
 export const CAPTCHA_TTL_MS = 5 * 60 * 1000;
 export const CAPTCHA_MIN_SECRET_LENGTH = 32;
+/** Leading zero bits a proof-of-work solution must produce. About 65k hashes on average. */
+export const CAPTCHA_POW_BITS = 16;
 
 export type RandomSource = (n: number) => Buffer;
 
@@ -57,6 +59,28 @@ export function digestsMatch(a: string, b: string): boolean {
 }
 
 /** Random challenge id, opaque to the client. */
+export function newPowNonce(rng: RandomSource = randomBytes): string {
+  return rng(16).toString("hex");
+}
+
+/** True when sha256(nonce:solution) starts with `bits` zero bits. Pure, never throws. */
+export function powValid(nonce: unknown, solution: unknown, bits: number = CAPTCHA_POW_BITS): boolean {
+  if (typeof nonce !== "string" || !/^[a-f0-9]{32}$/.test(nonce)) return false;
+  if (typeof solution !== "string" || !/^[A-Za-z0-9]{1,24}$/.test(solution)) return false;
+  const digest = createHash("sha256").update(`${nonce}:${solution}`).digest();
+  let remaining = bits;
+  for (const byte of digest) {
+    if (remaining <= 0) break;
+    if (remaining >= 8) {
+      if (byte !== 0) return false;
+      remaining -= 8;
+    } else {
+      return (byte >> (8 - remaining)) === 0;
+    }
+  }
+  return remaining <= 0;
+}
+
 export function newChallengeId(rng: RandomSource = randomBytes): string {
   return rng(24).toString("base64url");
 }

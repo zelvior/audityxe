@@ -8,10 +8,12 @@ import {
   AUTO_PR_LIMITS,
   headBranchFor,
   parseAllowedRepos,
-  parseAutoPrRequest,
+  parseAutoFixRequest,
   parseInstallationId,
   repoAllowed,
 } from "@/lib/auto-pr-policy";
+import { buildAutoFixPlan } from "@/lib/auto-pr-plan";
+import { getAuditJob } from "@/lib/audit-jobs";
 import { GitHubError, githubAppConfigFromEnv, openAutoFixPr } from "@/lib/github-app";
 import { randomBytes } from "node:crypto";
 
@@ -27,11 +29,13 @@ function fail(status: number, error: string, code: string, extra: Record<string,
 
 /**
  * POST /api/github/auto-pr
- * Opens a PR from the audityxe-bot GitHub App on an allowlisted repo. Every request is
- * gated by, in order: a per-IP burst guard, per-IP windows, a signed-in account with a
- * verified email, per-account windows, a repo allowlist, and a single-use captcha. Each
- * attempt counts against the limits, including wrong captcha answers. Fails closed if any
- * of CAPTCHA_SECRET, GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, AUTO_PR_ALLOWED_REPOS, or
+ * Opens a fix PR from the audityxe-bot GitHub App on an allowlisted repo. The files and PR
+ * text are built on the server from a finished audit that the caller owns. The body only
+ * names the audit. Every request is gated by, in order: a per-IP burst guard, per-IP
+ * windows, a signed-in account with a verified email, per-account windows, the audit
+ * lookup and ownership check, a repo allowlist, and a single-use captcha. Each attempt
+ * counts against the limits, including wrong captcha answers. Fails closed if any of
+ * CAPTCHA_SECRET, GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, AUTO_PR_ALLOWED_REPOS, or
  * AUTO_PR_INSTALLATION_ID is missing.
  */
 export async function POST(req: NextRequest) {
@@ -77,7 +81,7 @@ export async function POST(req: NextRequest) {
   } catch {
     return fail(400, "Request body must be JSON.", "BAD_REQUEST");
   }
-  const parsed = parseAutoPrRequest(json);
+  const parsed = parseAutoFixRequest(json);
   if (!parsed.ok) return fail(400, parsed.error, "BAD_REQUEST");
   const input = parsed.value;
 
@@ -85,9 +89,26 @@ export async function POST(req: NextRequest) {
     return fail(403, "This repository is not enabled for auto-PR.", "REPO_NOT_ALLOWED");
   }
 
+  // The audit must exist, belong to this account, and be finished. The PR content comes from it.
+  let plan;
+  try {
+    const job = await getAuditJob(input.auditJobId, input.auditToken);
+    if (!job || job.uid !== identity.uid) {
+      return fail(404, "That audit was not found. Run the audit again.", "AUDIT_NOT_FOUND");
+    }
+    if (job.status !== "done" || !job.result) {
+      return fail(409, "That audit has not finished yet.", "AUDIT_NOT_READY");
+    }
+    plan = buildAutoFixPlan(job.result);
+  } catch (err) {
+    console.error("[auto-pr] audit lookup failed:", err instanceof Error ? err.message : err);
+    return fail(503, "Auto-PR is temporarily unavailable.", "UNAVAILABLE");
+  }
+  if (!plan) return fail(422, "This audit has no fixes to open a PR for.", "NO_FIXES");
+
   let verdict;
   try {
-    verdict = await verifyCaptcha(input.captchaId, input.captchaAnswer);
+    verdict = await verifyCaptcha(input.captchaId, input.captchaAnswer, Date.now(), input.captchaPow);
   } catch (err) {
     if (err instanceof CaptchaUnavailableError) return fail(503, "Auto-PR is not configured.", "UNCONFIGURED");
     console.error("[auto-pr] captcha check failed:", err instanceof Error ? err.message : err);
@@ -109,9 +130,9 @@ export async function POST(req: NextRequest) {
       installationId,
       baseBranch: input.baseBranch,
       headBranch: headBranchFor(new Date(), randomBytes(6).toString("hex")),
-      title: input.title,
-      body: input.body,
-      files: input.files,
+      title: plan.title,
+      body: plan.body,
+      files: plan.files,
     });
     return NextResponse.json({ number: pr.number, url: pr.url, branch: pr.branch }, { status: 201, headers: NO_STORE });
   } catch (err) {

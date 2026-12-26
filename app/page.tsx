@@ -144,7 +144,6 @@ export default function Home() {
     }
   }, []);
   const [rateLimited, setRateLimited] = useState<{ plan: PlanId; limit: number } | null>(null);
-  const stepTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // The account's real plan, fetched directly — not inferred from a
   // previous audit result. Deriving plan from `result?._usage?.plan`
@@ -156,8 +155,9 @@ export default function Home() {
   const [hasPsiByokKey, setHasPsiByokKey] = useState(false);
   const [wantsPageSpeed, setWantsPageSpeed] = useState(false);
   const [crawlMode, setCrawlMode] = useState<"fast" | "deep" | "max" | "ultra">("fast");
-  const [runInBackground, setRunInBackground] = useState(false);
   const [backgroundJob, setBackgroundJob] = useState<{ jobId: string; token: string } | null>(null);
+  // Reference to the finished audit job behind the results on screen. The auto-fix PR is built from it.
+  const [auditJob, setAuditJob] = useState<{ jobId: string; token: string } | null>(null);
   const [jobProgress, setJobProgress] = useState<string[]>([]);
   const jobPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -192,17 +192,20 @@ export default function Home() {
   function pollJob(jobId: string, jobToken: string) {
     if (jobPollRef.current) clearInterval(jobPollRef.current);
     jobPollRef.current = setInterval(async () => {
-      const poll = await fetchJson<{ status: "running" | "done" | "error"; progress: string[]; result: AuditResult | null; error: string | null; hostname?: string }>(
+      const poll = await fetchJson<{ status: "running" | "done" | "error"; progress: string[]; stage?: number | null; result: AuditResult | null; error: string | null; hostname?: string }>(
         `/api/audit/status/${jobId}?token=${encodeURIComponent(jobToken)}`
       );
       if (!poll.ok || !poll.data) return; // transient network hiccup — just try again next tick
 
       setJobProgress(poll.data.progress || []);
+      // Real milestone from the server, not a timer.
+      if (typeof poll.data.stage === "number") setActiveStep(Math.min(poll.data.stage, SCAN_STEPS.length - 1));
 
       if (poll.data.status === "done" && poll.data.result) {
         if (jobPollRef.current) clearInterval(jobPollRef.current);
         setActiveStep(SCAN_STEPS.length - 1);
         handleAuditResult(poll.data.result);
+        setAuditJob({ jobId, token: jobToken });
         setBackgroundJob(null);
         setPhase("results");
       } else if (poll.data.status === "error") {
@@ -223,7 +226,7 @@ export default function Home() {
     if (!jobId || !jobToken) return;
     window.history.replaceState(null, "", window.location.pathname);
     (async () => {
-      const first = await fetchJson<{ status: "running" | "done" | "error"; progress: string[]; result: AuditResult | null; error: string | null; hostname?: string }>(
+      const first = await fetchJson<{ status: "running" | "done" | "error"; progress: string[]; stage?: number | null; result: AuditResult | null; error: string | null; hostname?: string }>(
         `/api/audit/status/${jobId}?token=${encodeURIComponent(jobToken)}`
       );
       if (!first.ok || !first.data) {
@@ -232,6 +235,7 @@ export default function Home() {
         return;
       }
       if (first.data.status === "done" && first.data.result) {
+        setAuditJob({ jobId, token: jobToken });
         setResult(first.data.result);
         setPhase("results");
       } else if (first.data.status === "error") {
@@ -241,7 +245,7 @@ export default function Home() {
         setScanningUrl(first.data.hostname || "");
         setJobProgress(first.data.progress || []);
         setBackgroundJob({ jobId, token: jobToken });
-        setActiveStep(1);
+        setActiveStep(typeof first.data.stage === "number" ? Math.min(first.data.stage, SCAN_STEPS.length - 1) : 0);
         setPhase("scanning");
         pollJob(jobId, jobToken);
       }
@@ -253,13 +257,9 @@ export default function Home() {
     if (needsEmailVerification) return;
 
     const confirmPageSpeed = wantsPageSpeed;
-    // The background-job path is only offered for — and only makes
-    // sense for — audits actually expected to run long (a real-browser
-    // Lighthouse pass, or a deep multi-hop crawl). A quick fast-mode
-    // audit finishes before the round-trip overhead of a job doc plus
-    // polling would even pay for itself.
-    const useBackgroundJob = runInBackground && (confirmPageSpeed || crawlMode === "deep" || crawlMode === "max" || crawlMode === "ultra");
-
+    // Every audit runs as a server job so the step list reflects real milestones
+    // (see lib/analyze.ts report() and the stage field on the job doc). There is
+    // no client-side timer any more.
     setPhase("scanning");
     setActiveStep(0);
     setScanningUrl(url.trim());
@@ -275,94 +275,45 @@ export default function Home() {
     setErrorMsg("");
     setRateLimited(null);
     setBackgroundJob(null);
+    setAuditJob(null);
     setJobProgress([]);
     if (jobPollRef.current) clearInterval(jobPollRef.current);
 
-    let step = 0;
-    // The step checklist is a client-side approximation, not real
-    // backend progress (the API is one opaque request/response, not a
-    // streaming one) — so its pace needs to roughly track how long the
-    // request will actually take, or it finishes and sits there
-    // looking "done" while the real audit keeps running underneath,
-    // which is exactly the confusing/misleading state this is meant to
-    // avoid. A real-browser (Lighthouse) pass alone can take up to 75s
-    // (see PSI_TIMEOUT_MS), so pace much slower when one was requested.
-    // Skipped entirely for the background-job path — that one has a
-    // *real* progress feed (jobProgress, polled from the server below)
-    // instead of this simulated one.
-    const stepIntervalMs = confirmPageSpeed ? 9000 : crawlMode === "ultra" ? 4000 : crawlMode === "max" ? 3000 : crawlMode === "deep" ? 2200 : 900;
-    if (!useBackgroundJob) {
-      stepTimerRef.current = setInterval(() => {
-        step = Math.min(step + 1, SCAN_STEPS.length - 1);
-        setActiveStep(step);
-      }, stepIntervalMs);
-    }
-
     try {
       if (!user) {
-        if (stepTimerRef.current) clearInterval(stepTimerRef.current);
         setErrorMsg("Please sign in to run an audit.");
         setPhase("error");
         return;
       }
       const token = await getToken();
       if (!token) {
-        if (stepTimerRef.current) clearInterval(stepTimerRef.current);
         setErrorMsg("Your session has expired. Please sign in again.");
         setPhase("error");
         return;
       }
 
-      if (useBackgroundJob) {
-        const { ok, data, error } = await fetchJson<{ jobId: string; token: string; hostname: string; code?: string; plan?: PlanId; limit?: number }>(
-          "/api/audit/start",
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-            body: JSON.stringify({ url, competitorUrl, confirmPageSpeed, crawlMode }),
-          }
-        );
-        if (!ok || !data) {
-          if (data?.code === "RATE_LIMITED") setRateLimited({ plan: data.plan as PlanId, limit: data.limit as number });
-          setErrorMsg(error || "Couldn't start that audit. Check the URL and try again.");
-          setPhase("error");
-          return;
-        }
-
-        setBackgroundJob({ jobId: data.jobId, token: data.token });
-        setActiveStep(1);
-
-        pollJob(data.jobId, data.token);
-        return;
-      }
-
-      const { ok, data, error } = await fetchJson<AuditResult & { code?: string; plan?: PlanId; limit?: number }>(
-        "/api/audit",
+      const { ok, data, error } = await fetchJson<{ jobId: string; token: string; hostname: string; code?: string; plan?: PlanId; limit?: number }>(
+        "/api/audit/start",
         {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
+          headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
           body: JSON.stringify({ url, competitorUrl, confirmPageSpeed, crawlMode }),
         }
       );
-      if (stepTimerRef.current) clearInterval(stepTimerRef.current);
-
       if (!ok || !data) {
-        if (data?.code === "RATE_LIMITED") {
-          setRateLimited({ plan: data.plan as PlanId, limit: data.limit as number });
-        }
-        setErrorMsg(error || "Couldn't reach that site. Check the URL and try again.");
+        if (data?.code === "RATE_LIMITED") setRateLimited({ plan: data.plan as PlanId, limit: data.limit as number });
+        setErrorMsg(error || "Couldn't start that audit. Check the URL and try again.");
         setPhase("error");
         return;
       }
 
-      setActiveStep(SCAN_STEPS.length - 1);
-      handleAuditResult(data);
-      setPhase("results");
+      setBackgroundJob({ jobId: data.jobId, token: data.token });
+      setActiveStep(0);
+
+      pollJob(data.jobId, data.token);
+      return;
+
     } catch {
-      if (stepTimerRef.current) clearInterval(stepTimerRef.current);
       if (jobPollRef.current) clearInterval(jobPollRef.current);
       setErrorMsg("Network error while fetching that site. Check the URL and try again.");
       setPhase("error");
@@ -409,7 +360,6 @@ export default function Home() {
 
   useEffect(() => {
     return () => {
-      if (stepTimerRef.current) clearInterval(stepTimerRef.current);
       if (jobPollRef.current) clearInterval(jobPollRef.current);
     };
   }, []);
@@ -482,20 +432,6 @@ export default function Home() {
           crawlMode={crawlMode}
           onCrawlModeChange={setCrawlMode}
         />
-        {(wantsPageSpeed || crawlMode === "deep" || crawlMode === "max" || crawlMode === "ultra") && phase !== "scanning" && (
-          <div className="max-w-xl mx-auto px-4 -mt-2 mb-2 relative">
-            <label htmlFor="run-in-background" className="flex items-center justify-center gap-2 text-xs text-text-secondary cursor-pointer select-none">
-              <input
-                type="checkbox"
-                id="run-in-background"
-                checked={runInBackground}
-                onChange={(e) => setRunInBackground(e.target.checked)}
-                className="accent-primary w-3.5 h-3.5"
-              />
-              Run in the background — let me leave this page or close the tab
-            </label>
-          </div>
-        )}
         </div>
       </div>
 
@@ -615,7 +551,7 @@ export default function Home() {
               completedFixIds={completedFixIds}
               onToggleFixComplete={handleToggleFixComplete}
             />
-            {!isSharedView && user && !needsEmailVerification && <AutoPrPanel result={result} />}
+            {!isSharedView && user && !needsEmailVerification && <AutoPrPanel auditJob={auditJob} />}
             {!isSharedView && <PromoKit result={result} />}
             {!isSharedView && <CompetitorBattle result={result} />}
           </motion.div>
