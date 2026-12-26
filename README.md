@@ -47,6 +47,7 @@ Instant, evidence-based website audits — every score backed by a real, live ch
 - [Scoring model](#scoring-model)
 - [Exports](#exports)
 - [Background audit jobs & notifications](#background-audit-jobs--notifications)
+- [Audit insights, competitors & auto-PR](#audit-insights-competitors--auto-pr)
 - [CLI, GitHub Action & API](#cli-github-action--api)
 - [Tech stack](#tech-stack)
 - [SEO & discoverability](#seo--discoverability)
@@ -335,6 +336,21 @@ tab"** checkbox (shown whenever one of those is requested) exists for that.
 - Job documents are short-lived working data, not the permanent audit-history feature
   (`lib/audit-log.ts` already covers that) — `/api/cron/cleanup-jobs` prunes anything past its 24h
   TTL every few hours.
+
+## Audit insights, competitors & auto-PR
+
+Every audit result now comes with more than a score:
+
+- **Score history** records each audit in your browser (localStorage) and shows the trend as a sparkline. Nothing is sent to or stored on our servers, so the zero-retention policy for audit results still holds.
+- **Agent readiness** (`GET /api/readiness?url=`) checks robots.txt, llms.txt, sitemap, JSON-LD, OpenAPI, and MCP discovery, then scores them 0–100 with per-crawler access. It runs only when you click the button, and it is rate limited per IP.
+- **Compliance indicators** map the audit's findings to WCAG 2.2, OWASP ASVS, and GDPR/ePrivacy controls. These are automated indicators, not a certification. Have a qualified person review before making any compliance claim.
+- **Competitor monitoring** stores a daily overall score per watched site in Firestore (`competitor_watch`, `competitor_snapshots`) and flags drops of 0.5 points or more. Snapshots hold only the host, score, and time.
+- **Captcha-gated auto-PR** (`POST /api/github/auto-pr`) opens a pull request from the `audityxe-bot` GitHub App on an allowlisted repository, on a unique `audityxe/auto-fix-*` branch. It never merges.
+  - It requires a verified signed-in account and a captcha from `GET /api/captcha`. The captcha is single use, expires after 5 minutes, and locks after 3 wrong answers.
+  - Limits are strict: per IP 3 per hour and 10 per day; per account 2 per hour and 5 per day. Every attempt counts, including wrong captcha answers.
+  - Configuration is server-side only: `AUTO_PR_ALLOWED_REPOS`, `AUTO_PR_INSTALLATION_ID`, `CAPTCHA_SECRET`, `GITHUB_APP_ID`, and `GITHUB_APP_PRIVATE_KEY`. See `.env.example`. If any is missing, the route returns 503.
+
+Public endpoints are documented in [`openapi.yaml`](openapi.yaml).
 
 ## CLI, GitHub Action & API
 

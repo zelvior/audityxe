@@ -10,6 +10,15 @@ The CLI (`audityxe-cli`) and VS Code extension share the audit engine with the w
 versioned separately — see `cli/CHANGELOG.md` and `vscode-extension/CHANGELOG.md` for their own
 release notes.
 
+## 3.22.0 — December 2026
+
+- New: score history on every audit, kept only in your browser. Run a site again on another day to see the trend. Nothing is stored on our servers.
+- New: agent-readiness check. Click once to see whether AI agents and crawlers can find and use the site (robots.txt, llms.txt, sitemap, structured data, OpenAPI, MCP discovery).
+- New: compliance indicators mapped to WCAG 2.2, OWASP ASVS, and GDPR/ePrivacy controls. These are indicators, not certifications.
+- New: competitor monitoring. Watched sites are re-scored daily and drops of half a point or more are flagged.
+- New: public badge verification endpoint (`GET /api/badge/verify`) to check that a score badge is genuine and current.
+- New: captcha-gated auto-PR. Verified accounts can open a pull request with suggested fixes on allowlisted repositories. Limited per IP and per account, and the bot never merges.
+
 ## 3.17.1 — September 2026
 
 - Fixed: CLI `--max` and `--ultra` flags were documented in the help text but never
