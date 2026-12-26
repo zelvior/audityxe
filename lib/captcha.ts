@@ -8,8 +8,8 @@
 
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 
-export const CAPTCHA_ALPHABET = "23456789ABCDEFGHJKMNPQRSTUVWXYZ";
-export const CAPTCHA_LENGTH = 6;
+import { CAPTCHA_ALPHABET, CAPTCHA_LENGTH } from "./captcha-alphabet";
+export { CAPTCHA_ALPHABET, CAPTCHA_LENGTH };
 export const CAPTCHA_MAX_ATTEMPTS = 3;
 export const CAPTCHA_TTL_MS = 5 * 60 * 1000;
 export const CAPTCHA_MIN_SECRET_LENGTH = 32;
