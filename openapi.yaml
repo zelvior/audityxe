@@ -139,6 +139,153 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /api/captcha:
+    get:
+      summary: Issue a captcha challenge
+      description: |
+        Returns a single-use captcha for the auto-PR endpoint. The challenge expires after 5
+        minutes and locks after 3 wrong answers. Issuance is rate limited per IP (20 per 10
+        minutes, 200 per day). The answer is never returned; only its keyed digest is stored.
+      operationId: issueCaptcha
+      responses:
+        "200":
+          description: A new challenge.
+          headers:
+            Cache-Control:
+              schema: {type: string, example: no-store}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, svg, expiresAt]
+                properties:
+                  id: {type: string, description: Challenge id to send back with the answer.}
+                  svg: {type: string, description: SVG image of the 6-character code.}
+                  expiresAt: {type: string, format: date-time}
+        "429":
+          description: Too many captcha requests from this IP.
+        "503":
+          description: Captcha is not configured on the server (CAPTCHA_SECRET missing).
+
+  /api/github/auto-pr:
+    post:
+      summary: Open a PR from the audityxe-bot GitHub App
+      description: |
+        Opens a pull request on an allowlisted repository, from a unique `audityxe/auto-fix-*`
+        branch. The bot never merges. Every request must pass, in order:
+
+        1. a per-IP burst guard and per-IP limits (3 per hour, 10 per day);
+        2. a signed-in Firebase ID token whose email is verified;
+        3. per-account limits (2 per hour, 5 per day). Every attempt counts, including wrong captcha answers;
+        4. the repository is on the server allowlist;
+        5. a valid, unused captcha answer.
+
+        The installation and repository are server configuration. Callers cannot choose them.
+      operationId: openAutoFixPr
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [captchaId, captchaAnswer, owner, repo, title, files]
+              properties:
+                captchaId: {type: string, maxLength: 128}
+                captchaAnswer: {type: string, maxLength: 32, example: "ABC23K"}
+                owner: {type: string, maxLength: 100}
+                repo: {type: string, maxLength: 100}
+                baseBranch: {type: string, default: main, maxLength: 120}
+                title: {type: string, maxLength: 256}
+                body: {type: string, maxLength: 65536}
+                files:
+                  type: array
+                  minItems: 1
+                  maxItems: 20
+                  items:
+                    type: object
+                    required: [path, content]
+                    properties:
+                      path: {type: string, maxLength: 300, example: public/_headers}
+                      content: {type: string, maxLength: 200000}
+      responses:
+        "201":
+          description: PR opened.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  number: {type: integer}
+                  url: {type: string, format: uri}
+                  branch: {type: string}
+        "400": {description: Invalid request body.}
+        "401": {description: Missing or invalid session.}
+        "403": {description: Captcha wrong or used, or repo not allowed. Check the code field.}
+        "429": {description: A rate limit was hit. See Retry-After.}
+        "502": {description: GitHub rejected the request. No details are returned.}
+        "503": {description: Auto-PR is not configured on the server.}
+
+  /api/readiness:
+    get:
+      summary: Agent-readiness score for a site
+      description: |
+        Probes a site's public discovery files (robots.txt, llms.txt, sitemap, JSON-LD,
+        OpenAPI, MCP discovery) and scores how easily AI agents and crawlers can use it. Every
+        probe goes through SSRF-safe fetching with timeouts. Rate limited per IP (20 per 10
+        minutes, 200 per day).
+      operationId: getReadiness
+      parameters:
+        - name: url
+          in: query
+          required: true
+          schema: {type: string, format: uri}
+      responses:
+        "200":
+          description: Readiness result.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url: {type: string}
+                  signals: {type: object}
+                  readiness: {type: object, description: Score out of 100, level, checks, and per-crawler access.}
+        "400": {description: Invalid or blocked URL.}
+        "429": {description: Rate limited.}
+        "503": {description: Temporarily unavailable.}
+
+  /api/badge/verify:
+    get:
+      summary: Verify a signed score badge
+      description: |
+        Checks that a badge token was issued by Audityxe, has not been altered, and is still
+        within its 30-day lifetime. Public and not cached. Returns 503 if the server has no
+        BADGE_SIGNING_SECRET configured.
+      operationId: verifyBadge
+      parameters:
+        - name: token
+          in: query
+          required: true
+          schema: {type: string, maxLength: 2000}
+      responses:
+        "200":
+          description: Verification result. Check the `valid` field.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [valid]
+                properties:
+                  valid: {type: boolean}
+                  host: {type: string}
+                  score: {type: number}
+                  issuedAt: {type: string, format: date-time}
+                  reason: {type: string, enum: [malformed, bad-signature, expired, invalid-payload]}
+        "400": {description: Missing or malformed token.}
+        "503": {description: Verification is not configured on the server.}
+
 components:
   securitySchemes:
     bearerAuth:
