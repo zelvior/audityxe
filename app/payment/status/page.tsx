@@ -49,7 +49,13 @@ function PaymentStatusInner() {
     if (authLoading) return;
     if (!orderId) {
       setStatus("error");
-      setError("No order to check — this page is reached after a NOWPayments checkout.");
+      // Card (Kelviq) returns here without an order id. The plan is granted by Kelviq's webhook,
+      // so this is a neutral "being confirmed" note, not a failure.
+      setError(
+        searchParams.get("method") === "card"
+          ? "Thanks, your card payment is being confirmed. Your plan updates automatically within a minute."
+          : "No order to check. This page is reached after a checkout."
+      );
       return;
     }
     if (!user) return; // will re-run once auth resolves
@@ -63,7 +69,7 @@ function PaymentStatusInner() {
       poll();
     }, POLL_INTERVAL_MS);
     return () => clearInterval(interval);
-  }, [authLoading, user, orderId, poll, startedAt]);
+  }, [authLoading, user, orderId, poll, startedAt, searchParams]);
 
   // Stop polling once credited.
   useEffect(() => {

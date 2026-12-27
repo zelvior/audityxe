@@ -11,6 +11,72 @@ interface Content { blocks: Record<string, string>; categories: string[] }
 interface BlockDef { label: string; help: string; max: number }
 interface Listing { host: string; submittedAt: string | null; hidden: boolean; featured: boolean; category: string | null; note: string | null }
 
+interface KelviqState {
+  standardPlanId: string | null; proPlanId: string | null; cardEnabled: boolean;
+  effective: { standard: string | null; pro: string | null };
+  envFallback: { standard: boolean; pro: boolean };
+  keysConfigured: boolean; updatedAt: string | null; updatedBy: string | null;
+}
+
+function KelviqCard() {
+  const api = useAdminApi(); const [msg, flash, clear] = useFlash();
+  const [kq, setKq] = useState<KelviqState | null>(null);
+  const [draft, setDraft] = useState({ standard: "", pro: "" }); const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    const r = await api("/api/admin/content");
+    if (r.ok) { setKq(r.data.kelviq); setDraft({ standard: r.data.kelviq.standardPlanId || "", pro: r.data.kelviq.proPlanId || "" }); }
+    else flash("error", r.error || "Failed to load.");
+  }, [api, flash]);
+  useEffect(() => { load(); }, [load]);
+
+  async function save(body: Record<string, unknown>, ok: string) {
+    setBusy(true); const r = await api("/api/admin/content", { method: "PUT", body: { kelviq: body } }); setBusy(false);
+    if (!r.ok) return flash("error", r.error || "Save failed.");
+    flash("success", ok); load();
+  }
+
+  if (!kq) return <Card title="Card payments (Kelviq)"><Spinner /></Card>;
+  const planIdInput = (plan: "standard" | "pro", label: string) => (
+    <div key={plan}>
+      <label className="text-[11px] text-text-secondary" htmlFor={`kq-${plan}`}>
+        {label} plan identifier {kq[`${plan === "standard" ? "standardPlanId" : "proPlanId"}`] && <Badge tone="warn">custom</Badge>}
+      </label>
+      <div className="flex gap-2 mt-1">
+        <input id={`kq-${plan}`} className={inputCls} value={draft[plan]} placeholder={kq.effective[plan] || "not set"}
+          onChange={(e) => setDraft({ ...draft, [plan]: e.target.value })} />
+        <button className={btnPrimary} disabled={busy || draft[plan].trim() === (kq[plan === "standard" ? "standardPlanId" : "proPlanId"] || "")}
+          onClick={() => save({ [plan === "standard" ? "standardPlanId" : "proPlanId"]: draft[plan].trim() || null }, "Plan identifier saved. New checkouts use it now.")}>Save</button>
+      </div>
+      <p className="text-[10px] text-text-secondary mt-1">
+        {kq.effective[plan] ? <>Using <span className="font-mono">{kq.effective[plan]}</span></> : "Not set. Card checkout for this plan is unavailable."}
+        {!kq[plan === "standard" ? "standardPlanId" : "proPlanId"] && kq.envFallback[plan] && " (from env fallback)"}
+      </p>
+    </div>
+  );
+  return (
+    <Card title="Card payments (Kelviq)">
+      {msg && <div className="mb-3"><Notice kind={msg.kind} onClose={clear}>{msg.text}</Notice></div>}
+      {!kq.keysConfigured && (
+        <p className="text-xs text-rose mb-3">The server API key or webhook secret is missing in Vercel. Card checkout stays off until both are set.</p>
+      )}
+      <div className="flex flex-wrap items-center gap-3 mb-4">
+        <span className="text-sm">Card checkout is</span>
+        <Badge tone={kq.cardEnabled ? "good" : "warn"}>{kq.cardEnabled ? "on" : "paused"}</Badge>
+        <button className={btn} disabled={busy} onClick={() => save({ cardEnabled: !kq.cardEnabled }, kq.cardEnabled ? "Card checkout paused. Pricing shows crypto only." : "Card checkout is on.")}>
+          {kq.cardEnabled ? "Pause card" : "Turn card on"}
+        </button>
+      </div>
+      <div className="grid sm:grid-cols-2 gap-4">
+        {planIdInput("standard", "Standard")}
+        {planIdInput("pro", "Pro")}
+      </div>
+      <p className="text-[11px] text-text-secondary mt-3">
+        Plan identifiers come from the Kelviq dashboard. The previous identifier still credits purchases already in progress. API keys and the webhook secret are set only in Vercel, never here.
+      </p>
+    </Card>
+  );
+}
+
 function PricesCard() {
   const api = useAdminApi(); const [msg, flash, clear] = useFlash();
   const [prices, setPrices] = useState<Prices | null>(null); const [draft, setDraft] = useState({ standard: "", pro: "" }); const [busy, setBusy] = useState(false);
@@ -141,10 +207,11 @@ function ListingsCard() {
 
 export default function AdminContentPage() {
   return (
-    <AdminShell title="Content management" subtitle="Prices, site text, categories and showcase listings. Banners are managed on the Banner page.">
+    <AdminShell title="Content management" subtitle="Prices, card payments, site text, categories and showcase listings. Banners are managed on the Banner page.">
       <div className="space-y-5">
         <Card title="Banners"><p className="text-xs text-text-secondary">The site-wide announcement banner has its own editor. <Link href="/admin/announcement" className="text-primary hover:underline">Open the banner editor →</Link></p></Card>
         <PricesCard />
+        <KelviqCard />
         <TextCard />
         <ListingsCard />
       </div>
