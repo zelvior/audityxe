@@ -86,7 +86,7 @@ assert.equal(validateKelviqSettings({ cardEnabled: "yes" }).ok, false, "non-bool
 const reset = validateKelviqSettings({ proPlanId: "" });
 assert.ok(reset.ok && reset.value.proPlanId === null, "empty string resets to env fallback");
 assert.equal(resolveKelviqSettings({ cardEnabled: false }).cardEnabled, false);
-assert.equal(resolveKelviqSettings(null).cardEnabled, true, "card defaults on");
+assert.equal(resolveKelviqSettings(null).cardEnabled, false, "card stays paused until an admin enables it");
 assert.equal(resolveKelviqSettings({ standardPlanId: "<script>" }).standardPlanId, null, "stored junk is ignored");
 
 (async () => {

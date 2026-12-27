@@ -5,6 +5,7 @@ import { logAdminAction } from "@/lib/admin-log";
 import { CONTENT_BLOCKS, getEffectivePrices, getSiteContent, savePrices, saveSiteContent } from "@/lib/site-config";
 import { getKelviqRuntime, saveKelviqSettings } from "@/lib/kelviq-settings";
 import { kelviqConfigError } from "@/lib/kelviq";
+import { defaultPlanCopy, getPlanCatalog, PLAN_COPY_LIMITS, savePlanCatalog } from "@/lib/plan-catalog";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -14,11 +15,13 @@ export async function GET(req: NextRequest) {
   try {
     await adminGate(req);
     const db = adminDb();
-    const [prices, content, kq] = await Promise.all([
+    const [prices, content, kq, plans] = await Promise.all([
       getEffectivePrices(db, { fresh: true }),
       getSiteContent(db, { fresh: true }),
       getKelviqRuntime(db),
+      getPlanCatalog(db),
     ]);
+    const planDefaults = { free: defaultPlanCopy("free"), standard: defaultPlanCopy("standard"), pro: defaultPlanCopy("pro") };
     // Only non-secret settings are returned. Whether the keys are present is shown as a boolean.
     const kelviq = {
       standardPlanId: kq.settings.standardPlanId,
@@ -30,7 +33,7 @@ export async function GET(req: NextRequest) {
       updatedAt: kq.settings.updatedAt,
       updatedBy: kq.settings.updatedBy,
     };
-    return NextResponse.json({ prices, content, kelviq, blockDefs: CONTENT_BLOCKS });
+    return NextResponse.json({ prices, content, kelviq, plans, planDefaults, planLimits: PLAN_COPY_LIMITS, blockDefs: CONTENT_BLOCKS });
   } catch (err) {
     return adminFail(err, "Failed to load content settings.");
   }
@@ -49,6 +52,12 @@ export async function PUT(req: NextRequest) {
       if (!r.ok) return NextResponse.json({ error: r.error }, { status: 400 });
       out.prices = r.prices;
       await logAdminAction(actor, "prices_update", null, JSON.stringify(body.prices).slice(0, 200));
+    }
+    if (body?.plans !== undefined) {
+      const r = await savePlanCatalog(db, body.plans || {}, actor);
+      if (!r.ok) return NextResponse.json({ error: r.error }, { status: 400 });
+      out.plans = r.plans;
+      await logAdminAction(actor, "plans_update", null, Object.keys(body.plans || {}).join(",").slice(0, 200));
     }
     if (body?.kelviq !== undefined) {
       const r = await saveKelviqSettings(db, body.kelviq || {}, actor);

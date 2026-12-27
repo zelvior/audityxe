@@ -51,12 +51,15 @@ export default function PricingPage() {
   const [livePrices, setLivePrices] = useState<{ standard?: number; pro?: number }>({});
   // Card can be paused by an admin. When it is, only crypto is offered.
   const [cardEnabled, setCardEnabled] = useState(true);
+  // Plan name, tagline, and features as edited in admin. Code defaults are used until the request lands.
+  const [planCopy, setPlanCopy] = useState<Partial<Record<PlanId, { name: string; tagline: string; features: string[] }>>>({});
   useEffect(() => {
     fetch("/api/pricing")
       .then((r) => (r.ok ? r.json() : null))
       .then((p) => {
         if (!p) return;
         setLivePrices(p);
+        if (p.plans) setPlanCopy(p.plans);
         if (p.cardEnabled === false) {
           setCardEnabled(false);
           setPayMethod("crypto");
@@ -325,7 +328,9 @@ export default function PricingPage() {
           </div>
           )}
           <div className="grid md:grid-cols-3 gap-5 sm:gap-6">
-            {Object.values(PLANS).map((plan) => {
+            {Object.values(PLANS).map((defaultPlan) => {
+              const copy = planCopy[defaultPlan.id] ?? { name: defaultPlan.name, tagline: defaultPlan.tagline, features: defaultPlan.features };
+              const plan = { ...defaultPlan, name: copy.name, tagline: copy.tagline, features: copy.features };
               const usdPrice = priceOf(plan.id as PlanId);
               const isFree = plan.id === "free";
               const isCurrentPlan = status?.plan === plan.id;

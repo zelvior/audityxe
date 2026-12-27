@@ -32,7 +32,8 @@ export function resolveKelviqSettings(raw: Record<string, unknown> | null | unde
   return {
     standardPlanId: id(raw?.standardPlanId),
     proPlanId: id(raw?.proPlanId),
-    cardEnabled: typeof raw?.cardEnabled === "boolean" ? raw.cardEnabled : true,
+    // Off until an admin turns it on, so card checkout never goes live before it is tested.
+    cardEnabled: typeof raw?.cardEnabled === "boolean" ? raw.cardEnabled : false,
     updatedAt: typeof raw?.updatedAt === "string" ? raw.updatedAt : null,
     updatedBy: typeof raw?.updatedBy === "string" ? raw.updatedBy : null,
   };
