@@ -11,11 +11,7 @@ export async function GET(req: NextRequest) {
     const identity = await requireAuth(req, { requireEmailVerified: true });
     await requireAdmin(identity, req);
     const q = req.nextUrl.searchParams.get("q") || "";
-    const status = req.nextUrl.searchParams.get("status");
-    const audits = await listAuditsForAdmin({
-      query: q,
-      status: status === "success" || status === "failed" ? status : undefined,
-    });
+    const audits = await listAuditsForAdmin({ query: q });
     return NextResponse.json({ audits });
   } catch (err) {
     if (err instanceof AuthError) {

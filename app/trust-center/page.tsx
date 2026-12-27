@@ -19,12 +19,13 @@ export default function TrustCenterPage() {
 
       <h2>1. Data retention</h2>
       <p>
-        Full audit results are computed per request and returned directly to you. They are not
-        stored server-side beyond two narrow exceptions: the usage counter needed for rate
-        limiting, and — solely to power the embeddable badge at{" "}
-        <a href="/badge">/badge</a> — a per-domain record of your site's most recent overall score
-        and audit date. No categories, fixes, HTML, or requester identity are stored alongside
-        that record.
+        Full audit results are computed per request and returned directly to you. They are never
+        written to our database. We store only three narrow things: the usage counter needed for
+        rate limiting; a per-domain record of your site's most recent overall score and audit date,
+        used solely for the embeddable badge at{" "}
+        <a href="/badge">/badge</a>; and, for successful audits, a score row (URL, score, and change
+        since your last run). Signed-in users' score rows carry their account ID so My Sites can show
+        their trend. No categories, findings, fixes, HTML, emails, or error details are stored.
       </p>
 
       <h2>2. Account security</h2>

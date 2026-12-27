@@ -14,7 +14,6 @@ import { buildSarifReport } from "../lib/sarif-export";
 import { buildShareableReportUrl, decodeSharedReport, encodeSharedReport } from "../lib/share-report";
 import {
   AuditListItem,
-  extractAuditHistoryMeta,
   normalizeAuditHostname,
   summarizeUserSiteHistory,
 } from "../lib/audit-log";
@@ -298,31 +297,22 @@ async function main() {
     assert.equal(normalizeAuditHostname("https://WWW.Example.COM/pricing?a=1"), "example.com");
     assert.equal(normalizeAuditHostname("audityxe.xyz"), "audityxe.xyz");
 
-    const makeItem = (id: string, url: string, score: number, createdAt: string, securityGrade = "B"): AuditListItem => ({
+    const makeItem = (id: string, url: string, score: number, createdAt: string): AuditListItem => ({
       id,
       url,
       hostname: normalizeAuditHostname(url),
       uid: "u1",
-      email: "user@example.com",
-      plan: "free",
       score,
-      securityGrade,
-      categoryScores: { security: score, seo: 8.0 },
-      issueCounts: { critical: 1, warning: 2, pass: 15, unverified: 0 },
       previousScore: null,
       scoreDelta: null,
-      fixedCount: null,
-      regressedCount: null,
-      status: "success",
-      error: null,
       createdAt,
     });
 
     const summaries = summarizeUserSiteHistory([
-      makeItem("a1", "https://example.com", 6.5, "2026-12-01T10:00:00.000Z", "C"),
-      makeItem("a2", "https://www.example.com/pricing", 8.2, "2026-12-10T10:00:00.000Z", "A"),
-      makeItem("b1", "https://other.org", 7.0, "2026-12-05T10:00:00.000Z", "B"),
-      { ...makeItem("f1", "https://example.com", 0, "2026-12-11T10:00:00.000Z"), status: "failed", score: null },
+      makeItem("a1", "https://example.com", 6.5, "2026-12-01T10:00:00.000Z"),
+      makeItem("a2", "https://www.example.com/pricing", 8.2, "2026-12-10T10:00:00.000Z"),
+      makeItem("b1", "https://other.org", 7.0, "2026-12-05T10:00:00.000Z"),
+      { ...makeItem("f1", "https://example.com", 0, "2026-12-11T10:00:00.000Z"), score: null },
     ]);
 
     assert.equal(summaries.length, 2);
@@ -335,7 +325,7 @@ async function main() {
     assert.equal(summaries[0].timeline.length, 2);
     assert.equal(summaries[1].hostname, "other.org");
     assert.equal(summaries[1].scoreDelta, null);
-    pass("summarizeUserSiteHistory groups www/non-www hosts, sorts by recency, computes deltas & ignores failed runs");
+    pass("summarizeUserSiteHistory groups www/non-www hosts, sorts by recency, computes deltas & ignores rows without a score");
   }
 
   console.log("\n=== 7. Compiled CLI & GitHub Action Runner End-to-End ===");

@@ -85,6 +85,8 @@ export interface CreditInput {
   days?: number;
   /** set when an admin credits a payment by hand */
   manualBy?: string;
+  /** which provider took the payment. Defaults to NOWPayments for existing callers. */
+  provider?: "nowpayments" | "kelviq";
 }
 
 /** Idempotent: crediting an already-credited payment is a no-op. */
@@ -110,6 +112,7 @@ export async function creditPayment(db: AnyDb, input: CreditInput, now: Date = n
         amountUsd: input.amountUsd,
         orderId: input.orderId,
         subscriptionId: input.subscriptionId,
+        provider: input.provider ?? "nowpayments",
         createdAt: ex?.createdAt || now.toISOString(),
         creditedAt: now.toISOString(),
         updatedAt: now.toISOString(),

@@ -62,9 +62,8 @@ export interface AutoFixRequest {
   owner: string;
   repo: string;
   baseBranch: string;
-  /** Reference to a finished audit job. The server reads the audit result itself. */
-  auditJobId: string;
-  auditToken: string;
+  /** Signed fix plan from the audit (see lib/auto-fix-token.ts). The server verifies it. */
+  autoFixToken: string;
   /** Proof-of-work solution for the captcha challenge. Null when not supplied. */
   captchaPow: string | null;
 }
@@ -72,8 +71,6 @@ export interface AutoFixRequest {
 export type ParseResult = { ok: true; value: AutoFixRequest } | { ok: false; error: string };
 
 const BRANCH_RE = /^[A-Za-z0-9._\/-]{1,120}$/;
-const JOB_ID_RE = /^[A-Za-z0-9]{10,64}$/;
-const JOB_TOKEN_RE = /^[a-f0-9]{48}$/;
 
 /**
  * Validates the untrusted request body. Never throws. The body carries no file contents or
@@ -104,15 +101,12 @@ export function parseAutoFixRequest(input: unknown): ParseResult {
   const baseBranch = typeof b.baseBranch === "string" && b.baseBranch ? b.baseBranch : "main";
   if (!BRANCH_RE.test(baseBranch) || baseBranch.includes("..")) return { ok: false, error: "Invalid base branch." };
 
-  const auditJobId = str("auditJobId", 64);
-  const auditToken = str("auditToken", 64);
-  if (!auditJobId || !JOB_ID_RE.test(auditJobId) || !auditToken || !JOB_TOKEN_RE.test(auditToken)) {
-    return { ok: false, error: "Run an audit first, then open the fix PR from its results." };
-  }
+  const autoFixToken = str("autoFixToken", 300_000);
+  if (!autoFixToken) return { ok: false, error: "Run an audit first, then open the fix PR from its results." };
 
   return {
     ok: true,
-    value: { captchaId, captchaAnswer, owner, repo, baseBranch, auditJobId, auditToken, captchaPow: str("captchaPow", 64) },
+    value: { captchaId, captchaAnswer, owner, repo, baseBranch, autoFixToken, captchaPow: str("captchaPow", 64) },
   };
 }
 

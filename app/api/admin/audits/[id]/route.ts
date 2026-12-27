@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, AuthError } from "@/lib/auth-server";
 import { requireAdmin } from "@/lib/admin";
-import { extractAuditHistoryMeta, getAuditForAdmin, deleteAuditRecord, logAuditRecord } from "@/lib/audit-log";
+import { getAuditForAdmin, deleteAuditRecord, logAuditRecord, recordAuditFailure } from "@/lib/audit-log";
 import { logAdminAction } from "@/lib/admin-log";
 import { runAudit } from "@/lib/analyze";
 
@@ -40,28 +40,12 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
     try {
       const result = await runAudit(existing.url, undefined, { includePromo: false, includePageSpeed: false });
-      await logAuditRecord({
-        url: existing.url,
-        uid: existing.uid,
-        email: existing.email,
-        plan: existing.plan,
-        score: result.overall,
-        status: "success",
-        ...extractAuditHistoryMeta(result),
-      });
+      await logAuditRecord({ url: existing.url, uid: existing.uid, score: result.overall });
       await logAdminAction(identity.email || "unknown", "rerun_audit", existing.url, `score ${result.overall}`);
       return NextResponse.json({ ok: true, score: result.overall });
     } catch (err) {
       const message = err instanceof Error ? err.message : "Re-run failed.";
-      await logAuditRecord({
-        url: existing.url,
-        uid: existing.uid,
-        email: existing.email,
-        plan: existing.plan,
-        score: null,
-        status: "failed",
-        error: message,
-      });
+      recordAuditFailure();
       return NextResponse.json({ error: message }, { status: 502 });
     }
   } catch (err) {
