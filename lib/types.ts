@@ -181,6 +181,8 @@ export type SecurityGrade = "A+" | "A" | "B" | "C" | "D" | "F";
 
 export interface AuditResult {
   url: string;
+  /** Signed fix plan for the auto-fix PR (see lib/auto-fix-token.ts). Null when there is nothing to fix. */
+  autoFixToken?: string | null;
   overall: number;
   verdict: string;
   categories: CategoryScore[];

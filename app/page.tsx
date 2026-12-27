@@ -19,6 +19,7 @@ import AuditModules from "@/components/AuditModules";
 import PerformanceMetrics from "@/components/PerformanceMetrics";
 import AuditInsights from "@/components/AuditInsights";
 import AutoPrPanel from "@/components/AutoPrPanel";
+import { streamAudit } from "@/lib/audit-stream";
 import RenderProof from "@/components/RenderProof";
 import VerifyEmailBanner from "@/components/VerifyEmailBanner";
 import Onboarding from "@/components/Onboarding";
@@ -155,11 +156,8 @@ export default function Home() {
   const [hasPsiByokKey, setHasPsiByokKey] = useState(false);
   const [wantsPageSpeed, setWantsPageSpeed] = useState(false);
   const [crawlMode, setCrawlMode] = useState<"fast" | "deep" | "max" | "ultra">("fast");
-  const [backgroundJob, setBackgroundJob] = useState<{ jobId: string; token: string } | null>(null);
-  // Reference to the finished audit job behind the results on screen. The auto-fix PR is built from it.
-  const [auditJob, setAuditJob] = useState<{ jobId: string; token: string } | null>(null);
+  // Real progress lines from the audit stream (see lib/audit-stream.ts).
   const [jobProgress, setJobProgress] = useState<string[]>([]);
-  const jobPollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   useEffect(() => {
     if (!user) {
@@ -185,81 +183,10 @@ export default function Home() {
   const userPlan: PlanId = (result?._usage?.plan as PlanId) || accountPlan;
   const canCompare = PLANS[userPlan].competitorAudits;
 
-  // Poll every 3s — cheap, plain HTTP polling rather than a streaming
-  // connection, so it costs nothing extra if the tab is backgrounded and
-  // keeps working after a page reload. Shared by a freshly started
-  // background job and by reopening one from a notification tap.
-  function pollJob(jobId: string, jobToken: string) {
-    if (jobPollRef.current) clearInterval(jobPollRef.current);
-    jobPollRef.current = setInterval(async () => {
-      const poll = await fetchJson<{ status: "running" | "done" | "error"; progress: string[]; stage?: number | null; result: AuditResult | null; error: string | null; hostname?: string }>(
-        `/api/audit/status/${jobId}?token=${encodeURIComponent(jobToken)}`
-      );
-      if (!poll.ok || !poll.data) return; // transient network hiccup — just try again next tick
-
-      setJobProgress(poll.data.progress || []);
-      // Real milestone from the server, not a timer.
-      if (typeof poll.data.stage === "number") setActiveStep(Math.min(poll.data.stage, SCAN_STEPS.length - 1));
-
-      if (poll.data.status === "done" && poll.data.result) {
-        if (jobPollRef.current) clearInterval(jobPollRef.current);
-        setActiveStep(SCAN_STEPS.length - 1);
-        handleAuditResult(poll.data.result);
-        setAuditJob({ jobId, token: jobToken });
-        setBackgroundJob(null);
-        setPhase("results");
-      } else if (poll.data.status === "error") {
-        if (jobPollRef.current) clearInterval(jobPollRef.current);
-        setErrorMsg(poll.data.error || "Failed to fetch and analyze the site.");
-        setBackgroundJob(null);
-        setPhase("error");
-      }
-    }, 3000);
-  }
-
-  // Notification tap → /?job=ID&token=TOKEN: reopen that audit's result
-  // (or resume watching it if it's still running).
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const jobId = params.get("job");
-    const jobToken = params.get("token");
-    if (!jobId || !jobToken) return;
-    window.history.replaceState(null, "", window.location.pathname);
-    (async () => {
-      const first = await fetchJson<{ status: "running" | "done" | "error"; progress: string[]; stage?: number | null; result: AuditResult | null; error: string | null; hostname?: string }>(
-        `/api/audit/status/${jobId}?token=${encodeURIComponent(jobToken)}`
-      );
-      if (!first.ok || !first.data) {
-        setErrorMsg(first.error || "That audit couldn't be found — it may have expired.");
-        setPhase("error");
-        return;
-      }
-      if (first.data.status === "done" && first.data.result) {
-        setAuditJob({ jobId, token: jobToken });
-        setResult(first.data.result);
-        setPhase("results");
-      } else if (first.data.status === "error") {
-        setErrorMsg(first.data.error || "Failed to fetch and analyze the site.");
-        setPhase("error");
-      } else {
-        setScanningUrl(first.data.hostname || "");
-        setJobProgress(first.data.progress || []);
-        setBackgroundJob({ jobId, token: jobToken });
-        setActiveStep(typeof first.data.stage === "number" ? Math.min(first.data.stage, SCAN_STEPS.length - 1) : 0);
-        setPhase("scanning");
-        pollJob(jobId, jobToken);
-      }
-    })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   async function handleAnalyze(url: string, competitorUrl?: string) {
     if (needsEmailVerification) return;
 
     const confirmPageSpeed = wantsPageSpeed;
-    // Every audit runs as a server job so the step list reflects real milestones
-    // (see lib/analyze.ts report() and the stage field on the job doc). There is
-    // no client-side timer any more.
     setPhase("scanning");
     setActiveStep(0);
     setScanningUrl(url.trim());
@@ -274,50 +201,40 @@ export default function Home() {
     }
     setErrorMsg("");
     setRateLimited(null);
-    setBackgroundJob(null);
-    setAuditJob(null);
     setJobProgress([]);
-    if (jobPollRef.current) clearInterval(jobPollRef.current);
 
-    try {
-      if (!user) {
-        setErrorMsg("Please sign in to run an audit.");
-        setPhase("error");
-        return;
-      }
-      const token = await getToken();
-      if (!token) {
-        setErrorMsg("Your session has expired. Please sign in again.");
-        setPhase("error");
-        return;
-      }
-
-      const { ok, data, error } = await fetchJson<{ jobId: string; token: string; hostname: string; code?: string; plan?: PlanId; limit?: number }>(
-        "/api/audit/start",
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-          body: JSON.stringify({ url, competitorUrl, confirmPageSpeed, crawlMode }),
-        }
-      );
-      if (!ok || !data) {
-        if (data?.code === "RATE_LIMITED") setRateLimited({ plan: data.plan as PlanId, limit: data.limit as number });
-        setErrorMsg(error || "Couldn't start that audit. Check the URL and try again.");
-        setPhase("error");
-        return;
-      }
-
-      setBackgroundJob({ jobId: data.jobId, token: data.token });
-      setActiveStep(0);
-
-      pollJob(data.jobId, data.token);
-      return;
-
-    } catch {
-      if (jobPollRef.current) clearInterval(jobPollRef.current);
-      setErrorMsg("Network error while fetching that site. Check the URL and try again.");
+    if (!user) {
+      setErrorMsg("Please sign in to run an audit.");
       setPhase("error");
+      return;
     }
+    const token = await getToken();
+    if (!token) {
+      setErrorMsg("Your session has expired. Please sign in again.");
+      setPhase("error");
+      return;
+    }
+
+    // Progress is real: the server streams one line at each milestone of the audit.
+    // Nothing is stored server-side; the result comes back on this same request.
+    const outcome = await streamAudit({
+      body: { url, competitorUrl, confirmPageSpeed, crawlMode },
+      token,
+      onProgress: (message, stage) => {
+        setJobProgress((prev) => [...prev, message].slice(-40));
+        if (stage !== null) setActiveStep(Math.min(stage, SCAN_STEPS.length - 1));
+      },
+    });
+
+    if (!outcome.ok) {
+      if (outcome.code === "RATE_LIMITED") setRateLimited({ plan: outcome.plan as PlanId, limit: outcome.limit as number });
+      setErrorMsg(outcome.error || "Couldn't reach that site. Check the URL and try again.");
+      setPhase("error");
+      return;
+    }
+    setActiveStep(SCAN_STEPS.length - 1);
+    handleAuditResult(outcome.data as unknown as AuditResult);
+    setPhase("results");
   }
 
   async function handleReauditCompare() {
@@ -357,12 +274,6 @@ export default function Home() {
       setIsReauditing(false);
     }
   }
-
-  useEffect(() => {
-    return () => {
-      if (jobPollRef.current) clearInterval(jobPollRef.current);
-    };
-  }, []);
 
   return (
     <main>
@@ -446,7 +357,6 @@ export default function Home() {
               isLongRun={wantsPageSpeed || crawlMode === "deep" || crawlMode === "max" || crawlMode === "ultra"}
               scanningUrl={scanningUrl}
               progressLog={jobProgress}
-              backgroundJob={backgroundJob}
             />
           </motion.div>
         )}
@@ -551,7 +461,7 @@ export default function Home() {
               completedFixIds={completedFixIds}
               onToggleFixComplete={handleToggleFixComplete}
             />
-            {!isSharedView && user && !needsEmailVerification && <AutoPrPanel auditJob={auditJob} />}
+            {!isSharedView && user && !needsEmailVerification && <AutoPrPanel autoFixToken={result?.autoFixToken ?? null} />}
             {!isSharedView && <PromoKit result={result} />}
             {!isSharedView && <CompetitorBattle result={result} />}
           </motion.div>

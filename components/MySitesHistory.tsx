@@ -11,12 +11,6 @@ interface HistoryResponse {
   totalRuns: number;
 }
 
-function gradeClasses(grade: string): string {
-  if (grade === "A+" || grade === "A") return "bg-emerald/15 text-emerald border-emerald/30";
-  if (grade === "B" || grade === "C") return "bg-amber/15 text-amber border-amber/30";
-  return "bg-rose/15 text-rose border-rose/30";
-}
-
 function scoreColor(score: number): string {
   if (score >= 8) return "text-emerald";
   if (score >= 5) return "text-amber";
@@ -171,11 +165,6 @@ export default function MySitesHistory({
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-mono font-semibold text-sm truncate">{site.hostname}</span>
-                        {site.latestSecurityGrade && (
-                          <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full border ${gradeClasses(site.latestSecurityGrade)}`}>
-                            Grade {site.latestSecurityGrade}
-                          </span>
-                        )}
                         {delta !== null && (
                           <span
                             className={`inline-flex items-center gap-0.5 text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-full ${
@@ -223,23 +212,8 @@ export default function MySitesHistory({
 
                 {isOpen && (
                   <div className="px-3.5 pb-3.5 pt-2 border-t border-border/60 space-y-2.5 text-xs">
-                    {site.latestCategories && (
-                      <div className="grid grid-cols-3 gap-1.5">
-                        {Object.entries(site.latestCategories).map(([key, score]) => (
-                          <div key={key} className="rounded-lg bg-bg/60 px-2.5 py-1.5 flex items-center justify-between">
-                            <span className="text-text-secondary capitalize">{key}</span>
-                            <span className={`font-mono font-semibold ${scoreColor(score)}`}>{score.toFixed(1)}</span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
                     <div className="flex items-center justify-between text-[11px] font-mono text-text-secondary pt-1">
                       <span>Recent runs (newest first):</span>
-                      {site.latestFixedCount !== null || site.latestRegressedCount !== null ? (
-                        <span>
-                          Last diff: {site.latestFixedCount ?? 0} fixed · {site.latestRegressedCount ?? 0} regressed
-                        </span>
-                      ) : null}
                     </div>
                     <div className="space-y-1 max-h-36 overflow-y-auto pr-1">
                       {[...site.timeline]
@@ -254,7 +228,6 @@ export default function MySitesHistory({
                               {pt.createdAt ? new Date(pt.createdAt).toLocaleString() : "Saved run"}
                             </span>
                             <span className="flex items-center gap-2">
-                              {pt.securityGrade && <span className="text-text-secondary">Grade {pt.securityGrade}</span>}
                               <span className={`font-semibold ${scoreColor(pt.score)}`}>{pt.score.toFixed(1)}/10</span>
                             </span>
                           </div>

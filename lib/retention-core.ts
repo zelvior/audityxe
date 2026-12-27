@@ -35,8 +35,8 @@ export interface RetentionPolicyDef {
 }
 
 export const REGISTRY: readonly RetentionPolicyDef[] = [
-  { id: "audits", collection: "audits", field: "createdAt", fieldType: "timestamp", label: "Audit history", description: "One row per audit run (Audit Management list). The biggest-growing collection.", defaultTtlDays: 90, defaultEnabled: true, minTtlDays: 1, maxTtlDays: 3650 },
-  { id: "auditJobs", collection: "auditJobs", field: "createdAt", fieldType: "iso", label: "Background audit jobs", description: "Short-lived job + result documents for background audits.", defaultTtlDays: 1, defaultEnabled: true, minTtlDays: 0.25, maxTtlDays: 30 },
+  { id: "audits", collection: "audits", field: "createdAt", fieldType: "timestamp", label: "Audit history", description: "One score row per successful audit (URL, owner uid, score). Feeds My Sites trends and the admin Audits list.", defaultTtlDays: 90, defaultEnabled: true, minTtlDays: 1, maxTtlDays: 3650 },
+  { id: "auditJobs", collection: "auditJobs", field: "createdAt", fieldType: "iso", label: "Legacy audit job documents", description: "Old stored audit results from the removed background-job flow. Purged; nothing new is written here.", defaultTtlDays: 1, defaultEnabled: true, minTtlDays: 0.25, maxTtlDays: 30 },
   { id: "adminAuditLog", collection: "admin_audit_log", field: "at", fieldType: "timestamp", label: "Admin action log", description: "Who did what in the admin panel.", defaultTtlDays: 365, defaultEnabled: true, minTtlDays: 30, maxTtlDays: 3650 },
   { id: "badgeScores", collection: "badge_scores", field: "auditedAt", fieldType: "timestamp", label: "Badge score cache", description: "Latest score per audited domain, used by embeddable badges. Re-created on the next audit.", defaultTtlDays: 365, defaultEnabled: true, minTtlDays: 30, maxTtlDays: 3650 },
   { id: "featureUsage", collection: "feature_usage", field: "date", fieldType: "date", label: "Feature usage counters", description: "Per-user, per-feature daily counters. Stale days are meaningless.", defaultTtlDays: 14, defaultEnabled: true, minTtlDays: 2, maxTtlDays: 365 },

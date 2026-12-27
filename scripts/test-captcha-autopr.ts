@@ -126,22 +126,21 @@ async function run() {
     captchaAnswer: "ABC23K",
     owner: "zelvior",
     repo: "audityxe",
-    auditJobId: "Ab3dEf7hIj9kLm2nOp4q",
-    auditToken: "0123456789abcdef".repeat(3),
+    autoFixToken: "eyJ2IjoxfQ.signature",
   };
   const ok = parseAutoFixRequest(valid);
   assert.ok(ok.ok);
   if (ok.ok) {
     assert.equal(ok.value.baseBranch, "main", "base branch defaults to main");
-    assert.equal(ok.value.auditJobId, valid.auditJobId);
+    assert.equal(ok.value.autoFixToken, valid.autoFixToken);
   }
   assert.equal(parseAutoFixRequest(null).ok, false);
   assert.equal(parseAutoFixRequest([]).ok, false);
   assert.equal(parseAutoFixRequest({ ...valid, owner: "../etc" }).ok, false, "owner is validated");
   assert.equal(parseAutoFixRequest({ ...valid, captchaId: undefined }).ok, false, "captcha is required");
   assert.equal(parseAutoFixRequest({ ...valid, baseBranch: "main..evil" }).ok, false, "branch traversal rejected");
-  assert.equal(parseAutoFixRequest({ ...valid, auditJobId: undefined }).ok, false, "audit reference is required");
-  assert.equal(parseAutoFixRequest({ ...valid, auditToken: "short" }).ok, false, "malformed audit token rejected");
+  assert.equal(parseAutoFixRequest({ ...valid, autoFixToken: undefined }).ok, false, "signed fix plan is required");
+  assert.equal(parseAutoFixRequest({ ...valid, autoFixToken: "" }).ok, false, "empty fix plan rejected");
   // The client can no longer supply PR text or files; they are ignored, never trusted.
   const withFiles = parseAutoFixRequest({ ...valid, title: "x", files: [{ path: "../secrets", content: "x" }] });
   assert.ok(withFiles.ok, "extra fields are ignored");

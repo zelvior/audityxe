@@ -127,11 +127,7 @@ interface AuditListItem {
   id: string;
   url: string;
   uid: string | null;
-  email: string | null;
-  plan: string;
   score: number | null;
-  status: "success" | "failed";
-  error: string | null;
   createdAt: string | null;
 }
 interface RedeemCodeDoc {
@@ -1222,7 +1218,6 @@ function UsersTab({ getToken, passwordEntered }: { getToken: () => Promise<strin
 /* ══════════════════════════ AUDITS TAB ══════════════════════════ */
 function AuditsTab({ getToken, passwordEntered }: { getToken: () => Promise<string | null>; passwordEntered: string }) {
   const [query, setQuery] = useState("");
-  const [status, setStatus] = useState<"" | "success" | "failed">("");
   const [audits, setAudits] = useState<AuditListItem[] | null>(null);
   const [fetching, setFetching] = useState(true);
   const [listError, setListError] = useState("");
@@ -1231,12 +1226,12 @@ function AuditsTab({ getToken, passwordEntered }: { getToken: () => Promise<stri
   const [sortBy, setSortBy] = useState<"newest" | "oldest" | "score-asc" | "score-desc">("newest");
 
   const fetchAudits = useCallback(
-    async (q: string, s: string) => {
+    async (q: string) => {
       setFetching(true);
       setListError("");
       try {
         const token = await getToken();
-        const params = new URLSearchParams({ q, ...(s ? { status: s } : {}) });
+        const params = new URLSearchParams({ q });
         const { ok, data, error } = await fetchJson<{ audits: AuditListItem[] }>(`/api/admin/audits?${params}`, {
           headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), "x-admin-password": passwordEntered },
         });
@@ -1252,7 +1247,7 @@ function AuditsTab({ getToken, passwordEntered }: { getToken: () => Promise<stri
   );
 
   useEffect(() => {
-    fetchAudits("", "");
+    fetchAudits("");
   }, [fetchAudits]);
 
   const rerun = useCallback(
@@ -1265,14 +1260,14 @@ function AuditsTab({ getToken, passwordEntered }: { getToken: () => Promise<stri
           headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), "x-admin-password": passwordEntered },
         });
         if (!ok) throw new Error(error || "Re-run failed.");
-        fetchAudits(query, status);
+        fetchAudits(query);
       } catch (err) {
         alert(err instanceof Error ? err.message : "Re-run failed.");
       } finally {
         setActionId(null);
       }
     },
-    [getToken, passwordEntered, fetchAudits, query, status]
+    [getToken, passwordEntered, fetchAudits, query]
   );
 
   const remove = useCallback(
@@ -1285,12 +1280,12 @@ function AuditsTab({ getToken, passwordEntered }: { getToken: () => Promise<stri
           method: "DELETE",
           headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), "x-admin-password": passwordEntered },
         });
-        fetchAudits(query, status);
+        fetchAudits(query);
       } finally {
         setActionId(null);
       }
     },
-    [getToken, passwordEntered, fetchAudits, query, status]
+    [getToken, passwordEntered, fetchAudits, query]
   );
 
   const visibleAudits = useMemo(() => {
@@ -1311,24 +1306,11 @@ function AuditsTab({ getToken, passwordEntered }: { getToken: () => Promise<stri
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && fetchAudits(query, status)}
-          placeholder="Search URL, email, or UID"
+          onKeyDown={(e) => e.key === "Enter" && fetchAudits(query)}
+          placeholder="Search URL or UID"
           className="flex-1 min-w-[200px] rounded-card bg-[rgb(var(--color-text-primary)/0.045)] border border-border px-3 py-2 text-sm focus:outline-none focus:border-primary/50"
         />
-        <select
-          value={status}
-          onChange={(e) => {
-            const v = e.target.value as "" | "success" | "failed";
-            setStatus(v);
-            fetchAudits(query, v);
-          }}
-          className="rounded-card bg-[rgb(var(--color-text-primary)/0.045)] border border-border px-3 py-2 text-sm focus:outline-none focus:border-primary/50"
-        >
-          <option value="">All statuses</option>
-          <option value="success">Success</option>
-          <option value="failed">Failed</option>
-        </select>
-        <button onClick={() => fetchAudits(query, status)} className="px-4 py-2 rounded-card glass hover:border-[rgb(var(--color-text-primary)/0.2)] flex items-center gap-2 text-sm">
+        <button onClick={() => fetchAudits(query)} className="px-4 py-2 rounded-card glass hover:border-[rgb(var(--color-text-primary)/0.2)] flex items-center gap-2 text-sm">
           <Search size={14} /> Search
         </button>
         {audits && audits.length > 0 && (
@@ -1338,12 +1320,8 @@ function AuditsTab({ getToken, passwordEntered }: { getToken: () => Promise<stri
                 `audityxe-audits-${new Date().toISOString().slice(0, 10)}.csv`,
                 visibleAudits.map((a) => ({
                   url: a.url,
-                  email: a.email || "",
                   uid: a.uid || "",
-                  plan: a.plan,
                   score: a.score ?? "",
-                  status: a.status,
-                  error: a.error || "",
                   createdAt: a.createdAt || "",
                 }))
               )
@@ -1392,18 +1370,13 @@ function AuditsTab({ getToken, passwordEntered }: { getToken: () => Promise<stri
                 <div className="min-w-0">
                   <p className="text-sm font-semibold truncate max-w-md">{a.url}</p>
                   <p className="text-xs text-text-secondary">
-                    {a.email || a.uid || "anonymous"} · {a.plan} plan · {a.createdAt ? new Date(a.createdAt).toLocaleString() : "—"}
+                    {a.uid || "anonymous"} · {a.createdAt ? new Date(a.createdAt).toLocaleString() : "—"}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
-                  {a.status === "success" ? (
-                    <span className="text-xs px-2 py-0.5 rounded-full bg-emerald/20 text-emerald">Score {a.score ?? "—"}</span>
-                  ) : (
-                    <span className="text-xs px-2 py-0.5 rounded-full bg-rose/20 text-rose">Failed</span>
-                  )}
+                  <span className="text-xs px-2 py-0.5 rounded-full bg-emerald/20 text-emerald">Score {a.score ?? "—"}</span>
                 </div>
               </div>
-              {a.error && <p className="text-xs text-rose mb-2">{a.error}</p>}
               <div className="flex gap-2">
                 <button
                   onClick={() => rerun(a.id)}

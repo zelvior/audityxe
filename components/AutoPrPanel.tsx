@@ -24,7 +24,7 @@ interface CreatedPr {
  * the user clicks, and a captcha is requested only at that point. The PR is opened by the
  * audityxe-bot GitHub App and is never merged automatically.
  */
-export default function AutoPrPanel({ auditJob }: { auditJob: { jobId: string; token: string } | null }) {
+export default function AutoPrPanel({ autoFixToken }: { autoFixToken: string | null }) {
   const { getToken } = useAuth();
 
   const [open, setOpen] = useState(false);
@@ -59,7 +59,7 @@ export default function AutoPrPanel({ auditJob }: { auditJob: { jobId: string; t
 
   const submit = async () => {
     setError(null);
-    if (!auditJob) {
+    if (!autoFixToken) {
       setError("Run an audit first, then open the fix PR from its results.");
       return;
     }
@@ -91,8 +91,7 @@ export default function AutoPrPanel({ auditJob }: { auditJob: { jobId: string; t
         owner: repo.owner,
         repo: repo.repo,
         baseBranch: baseBranch.trim(),
-        auditJobId: auditJob.jobId,
-        auditToken: auditJob.token,
+        autoFixToken,
       }),
     });
     setSubmitting(false);
@@ -121,12 +120,12 @@ export default function AutoPrPanel({ auditJob }: { auditJob: { jobId: string; t
           <button
             type="button"
             onClick={openPanel}
-            disabled={!auditJob}
+            disabled={!autoFixToken}
             className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-full bg-primary text-white hover:opacity-90 disabled:opacity-50"
           >
             <GitPullRequest size={14} /> Open fix PR
           </button>
-          {!auditJob && <p className="text-xs text-text-secondary mt-2">Run an audit from this page to enable this.</p>}
+          {!autoFixToken && <p className="text-xs text-text-secondary mt-2">Run an audit from this page to enable this.</p>}
         </div>
       </section>
     );

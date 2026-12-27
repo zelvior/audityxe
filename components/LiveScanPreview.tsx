@@ -39,13 +39,9 @@ export interface LiveScanPreviewProps {
    * the synchronous default audit has no live channel to source this
    * from, so the overlay simply doesn't render without it. */
   progressLog?: string[];
-  /** Present only when this scan is running as a background job — lets
-   * this component offer the "notify me" push opt-in for exactly the
-   * runs long enough that leaving the page is actually worth doing. */
-  backgroundJob?: { jobId: string; token: string } | null;
 }
 
-export default function LiveScanPreview({ url, progressLog, backgroundJob }: LiveScanPreviewProps) {
+export default function LiveScanPreview({ url, progressLog }: LiveScanPreviewProps) {
   const src = toIframeSrc(url);
   const [loaded, setLoaded] = useState(false);
   const [assumedBlocked, setAssumedBlocked] = useState(false);
@@ -169,13 +165,6 @@ export default function LiveScanPreview({ url, progressLog, backgroundJob }: Liv
         )}
       </div>
 
-      {backgroundJob && (
-        <div className="px-1">
-          <p className="text-[11px] text-text-secondary">
-            This audit is running in the background — you can leave this page or close the tab. We'll notify you the moment it finishes.
-          </p>
-        </div>
-      )}
     </div>
   );
 }
