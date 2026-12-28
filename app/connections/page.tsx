@@ -144,7 +144,7 @@ function ConnectionsInner() {
                 <p className="text-xs text-text-secondary mb-4">
                   Use your own OpenRouter account for AI writing. Usage bills to your OpenRouter credits.
                 </p>
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <p className="text-xs text-text-secondary font-mono">
                     {openrouter === null ? "Checking…" : openrouter ? "Connected" : "Not connected"}
                   </p>
@@ -153,7 +153,7 @@ function ConnectionsInner() {
                       type="button"
                       onClick={() => setConfirm("openrouter")}
                       disabled={busy === "openrouter"}
-                      className="flex items-center gap-1.5 text-xs font-semibold px-4 py-2 rounded-lg glass text-rose hover:bg-rose/10 transition disabled:opacity-50"
+                      className="shrink-0 whitespace-nowrap flex items-center gap-1.5 text-xs font-semibold px-4 py-2 rounded-lg glass text-rose hover:bg-rose/10 transition disabled:opacity-50"
                     >
                       Disconnect
                     </button>
@@ -162,7 +162,7 @@ function ConnectionsInner() {
                       type="button"
                       onClick={() => connect("openrouter")}
                       disabled={busy === "openrouter" || openrouter === null}
-                      className="flex items-center gap-1.5 text-xs font-semibold px-4 py-2 rounded-btn bg-secondary hover:brightness-110 transition disabled:opacity-50"
+                      className="shrink-0 whitespace-nowrap flex items-center gap-1.5 text-xs font-semibold px-4 py-2 rounded-btn bg-secondary hover:brightness-110 transition disabled:opacity-50"
                     >
                       {busy === "openrouter" && <Loader2 size={13} className="animate-spin" />} Connect
                     </button>
@@ -186,7 +186,7 @@ function ConnectionsInner() {
                   </p>
                 )}
 
-                <div className="flex items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <p className="text-xs text-text-secondary font-mono">
                     {vercel === null ? "Checking…" : vercel.connected ? "Connected" : "Not connected"}
                   </p>
@@ -195,7 +195,7 @@ function ConnectionsInner() {
                       type="button"
                       onClick={() => setConfirm("vercel")}
                       disabled={busy === "vercel"}
-                      className="flex items-center gap-1.5 text-xs font-semibold px-4 py-2 rounded-lg glass text-rose hover:bg-rose/10 transition disabled:opacity-50"
+                      className="shrink-0 whitespace-nowrap flex items-center gap-1.5 text-xs font-semibold px-4 py-2 rounded-lg glass text-rose hover:bg-rose/10 transition disabled:opacity-50"
                     >
                       Disconnect
                     </button>
@@ -204,7 +204,7 @@ function ConnectionsInner() {
                       type="button"
                       onClick={() => connect("vercel")}
                       disabled={busy === "vercel" || vercel === null}
-                      className="flex items-center gap-1.5 text-xs font-semibold px-4 py-2 rounded-btn bg-secondary hover:brightness-110 transition disabled:opacity-50"
+                      className="shrink-0 whitespace-nowrap flex items-center gap-1.5 text-xs font-semibold px-4 py-2 rounded-btn bg-secondary hover:brightness-110 transition disabled:opacity-50"
                     >
                       {busy === "vercel" && <Loader2 size={13} className="animate-spin" />} Connect
                     </button>
@@ -218,8 +218,8 @@ function ConnectionsInner() {
                     ) : (
                       <ul className="space-y-2">
                         {vercel.projects.map((p) => (
-                          <li key={p.id} className="flex items-center justify-between gap-3 rounded-input border border-border px-3 py-2.5">
-                            <div className="min-w-0">
+                          <li key={p.id} className="flex flex-wrap items-center justify-between gap-3 rounded-input border border-border px-3 py-2.5">
+                            <div className="min-w-0 flex-1">
                               <p className="text-xs font-semibold truncate">{p.name}</p>
                               <p className="text-xs text-text-secondary font-mono truncate">
                                 {p.lastScore != null ? `Last score ${p.lastScore.toFixed(1)}` : "No checks yet"}
