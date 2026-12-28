@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw, Undo2, BadgeCheck, StickyNote } from "lucide-react";
 import { useAdminApi } from "@/components/admin/AdminShell";
-import { KelviqCard } from "@/components/admin/sections/KelviqSection";
 import { Badge, Card, Modal, Notice, Spinner, Stat, TableWrap, btn, btnDanger, btnPrimary, fmtDate, inputCls, td, th, useFlash, usd } from "@/components/admin/ui";
 
 interface Pay {
@@ -69,7 +68,6 @@ export function PaymentsBody() {
 
   return (
     <div className="space-y-5">
-      <KelviqCard />
       {msg && <Notice kind={msg.kind} onClose={clear}>{msg.text}</Notice>}
 
       {summary && (

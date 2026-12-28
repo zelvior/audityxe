@@ -10,7 +10,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node scripts/test-bimi-svg.mjs && tsx scripts/test-password.ts && tsx scripts/test-site-config.ts && tsx scripts/test-user-limits.ts && tsx scripts/test-kill-switch.ts && tsx scripts/test-abuse.ts && tsx scripts/test-retention.ts && tsx scripts/test-admin-users.ts && tsx scripts/test-admin-paginate.ts && tsx scripts/test-payments.ts && tsx scripts/test-worker-retention.ts && tsx scripts/test-audit-fp-fn.ts && tsx scripts/test-audit-v2-checks.ts && tsx scripts/test-workflow-and-ux.ts && tsx scripts/test-og-route.ts && tsx scripts/test-audit-cli.ts && tsx scripts/test-greeting.ts && tsx scripts/test-mcp-hosted.ts && tsx scripts/test-mcp-oauth.ts && tsx scripts/test-advanced-features.ts && tsx scripts/test-badge-verify-route.ts && tsx scripts/test-captcha-autopr.ts && tsx scripts/test-auto-pr-client.ts && tsx scripts/test-kelviq.ts && tsx scripts/test-plan-catalog.ts && tsx scripts/test-payment-site-url.ts && tsx scripts/test-deadline.ts",
+    "test": "node scripts/test-bimi-svg.mjs && tsx scripts/test-password.ts && tsx scripts/test-site-config.ts && tsx scripts/test-user-limits.ts && tsx scripts/test-kill-switch.ts && tsx scripts/test-abuse.ts && tsx scripts/test-retention.ts && tsx scripts/test-admin-users.ts && tsx scripts/test-admin-paginate.ts && tsx scripts/test-payments.ts && tsx scripts/test-worker-retention.ts && tsx scripts/test-audit-fp-fn.ts && tsx scripts/test-audit-v2-checks.ts && tsx scripts/test-workflow-and-ux.ts && tsx scripts/test-og-route.ts && tsx scripts/test-audit-cli.ts && tsx scripts/test-greeting.ts && tsx scripts/test-mcp-hosted.ts && tsx scripts/test-mcp-oauth.ts && tsx scripts/test-advanced-features.ts && tsx scripts/test-badge-verify-route.ts && tsx scripts/test-captcha-autopr.ts && tsx scripts/test-auto-pr-client.ts && tsx scripts/test-plan-catalog.ts && tsx scripts/test-payment-site-url.ts && tsx scripts/test-motion.ts",
     "test:audit": "tsx scripts/test-audit-fp-fn.ts && tsx scripts/test-audit-v2-checks.ts && tsx scripts/test-workflow-and-ux.ts && tsx scripts/test-og-route.ts && tsx scripts/test-audit-cli.ts"
   },
   "dependencies": {
@@ -35,6 +35,7 @@
   "devDependencies": {
     "@types/node": "^20.14.15",
     "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.7",
     "@types/web-push": "^3.6.4",
     "autoprefixer": "^10.4.19",
     "eslint": "^8.57.0",

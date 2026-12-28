@@ -2,7 +2,7 @@ import { adminDb } from "./firebase/admin";
 import { PLANS, PlanId } from "./plans";
 
 // Admin-editable plan copy (name, tagline, feature list), stored in config/plans. Prices live in
-// config/pricing and Kelviq plan identifiers in config/payments. Daily audit limits and access
+// config/pricing. Daily audit limits and access
 // rules stay in code on purpose, because they protect the service from abuse.
 
 type AnyDb = any;

@@ -1536,7 +1536,7 @@ const SECTIONS = [
   { id: "overview", label: "Overview", icon: LayoutDashboard, title: "Overview", subtitle: "Users, plans, redeem codes and revenue at a glance." },
   { id: "users", label: "Users", icon: ShieldCheck, title: "User management", subtitle: "View, verify, block and manage users, with custom quotas and rate limits." },
   { id: "payments", label: "Payments", icon: Wallet, title: "Payments & transactions", subtitle: "Manage payments, refunds and failed transactions, and track commission." },
-  { id: "content", label: "Content", icon: FileText, title: "Content management", subtitle: "Prices, card payments, plan copy, site text, categories and showcase listings." },
+  { id: "content", label: "Content", icon: FileText, title: "Content management", subtitle: "Prices, plan copy, site text, categories and showcase listings." },
   { id: "codes", label: "Redeem codes", icon: Tag, title: "Redeem codes", subtitle: "Create one-off codes, or generate batches of single-use codes." },
   { id: "audits", label: "Audits", icon: Gauge, title: "Audits", subtitle: "Recent audit records and badge data." },
   { id: "api-keys", label: "API keys", icon: KeyRound, title: "API keys", subtitle: "Keys issued for the public API." },

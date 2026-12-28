@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { User, LogOut, ChevronDown, Settings, Menu, X } from "lucide-react";
 import Logo from "./Logo";
 import { useState, useRef, useEffect } from "react";
+import BottomSheet from "@/components/BottomSheet";
 import { useAuth } from "@/context/AuthContext";
 
 export default function Header() {
@@ -62,7 +63,7 @@ export default function Header() {
               </button>
 
               {menuOpen && (
-                <div className="absolute right-0 mt-2 w-48 glass rounded-card py-1.5 z-20">
+                <div className="menu-pop absolute right-0 mt-2 w-48 glass rounded-card py-1.5 z-20">
                   <p className="px-3.5 py-2 text-xs text-text-secondary truncate border-b border-border/60 mb-1">
                     {user.email}
                   </p>
@@ -118,6 +119,7 @@ export default function Header() {
             onClick={() => setMobileOpen((v) => !v)}
             aria-label={mobileOpen ? "Close menu" : "Open menu"}
             aria-expanded={mobileOpen}
+            aria-haspopup="dialog"
             className="sm:hidden flex items-center justify-center w-9 h-9 rounded-btn glass"
           >
             {mobileOpen ? <X size={18} /> : <Menu size={18} />}
@@ -125,28 +127,26 @@ export default function Header() {
         </nav>
       </div>
 
-      {mobileOpen && (
-        <div className="sm:hidden max-w-5xl mx-auto mt-3 px-1">
-          <div className="glass rounded-card p-2 flex flex-col">
+      <BottomSheet open={mobileOpen} onClose={() => setMobileOpen(false)} label="Site menu">
+        <nav className="stagger flex flex-col gap-1 px-2 pb-2">
+          <Link
+            href="/pricing"
+            onClick={() => setMobileOpen(false)}
+            className="px-3 py-3 text-sm text-text-secondary hover:text-primary transition rounded-btn"
+          >
+            Pricing
+          </Link>
+          {!user && (
             <Link
-              href="/pricing"
+              href="/register"
               onClick={() => setMobileOpen(false)}
-              className="px-3 py-2.5 text-sm text-text-secondary hover:text-primary transition"
+              className="px-3 py-3 text-sm font-semibold text-primary rounded-btn"
             >
-              Pricing
+              Get started
             </Link>
-            {!user && (
-              <Link
-                href="/register"
-                onClick={() => setMobileOpen(false)}
-                className="px-3 py-2.5 text-sm font-semibold text-primary"
-              >
-                Get started
-              </Link>
-            )}
-          </div>
-        </div>
-      )}
+          )}
+        </nav>
+      </BottomSheet>
     </header>
   );
 }
