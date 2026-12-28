@@ -15,6 +15,36 @@ export interface Env {
    * — the scheduled() handler itself needs no auth, Cloudflare only
    * invokes it internally on the configured Cron Trigger. */
   CLEANUP_SHARED_SECRET: string;
+  /** Same value as the Next.js app's CRON_SECRET. Authorizes the monitoring call. */
+  CRON_SECRET?: string;
+  /** Public https origin of the Next.js app. Required for the monitoring job. */
+  APP_ORIGIN?: string;
+}
+
+/** Cron expression (wrangler.toml) for the monitoring job. Every other schedule runs cleanup. */
+export const MONITOR_CRON = "0 8 * * *";
+
+/**
+ * Triggers the site-monitoring job in the Next.js app. Audits need the app's audit engine, so the
+ * Worker calls the app's cron route over HTTPS with the shared CRON_SECRET. The app records each
+ * score, sends the push and webhook alerts, and reports what it checked.
+ */
+export async function runMonitors(env: Env): Promise<{ ok: boolean; status: number; body: unknown }> {
+  const origin = (env.APP_ORIGIN || "").replace(/\/+$/, "");
+  if (!/^https:\/\/[^/]+$/.test(origin)) throw new Error("APP_ORIGIN must be an https origin, e.g. https://example.com");
+  if (!env.CRON_SECRET) throw new Error("CRON_SECRET is not set.");
+  const res = await fetch(`${origin}/api/cron/monitors`, {
+    headers: { Authorization: `Bearer ${env.CRON_SECRET}` },
+    signal: AbortSignal.timeout(290_000),
+    redirect: "error",
+  });
+  let body: unknown = null;
+  try {
+    body = await res.json();
+  } catch {
+    body = null;
+  }
+  return { ok: res.ok, status: res.status, body };
 }
 
 const MAX_PAGES_PER_POLICY = 20; // 20 x 500 = 10,000 docs per policy per run; a bigger backlog continues next run
@@ -98,6 +128,18 @@ export default {
       return Response.json({ ok: true, service: "audityxe-cleanup-worker", time: new Date().toISOString() });
     }
 
+    if (request.method === "POST" && url.pathname === "/run-monitors") {
+      const provided = request.headers.get("x-cleanup-secret");
+      if (!env.CLEANUP_SHARED_SECRET || provided !== env.CLEANUP_SHARED_SECRET) {
+        return Response.json({ error: "Unauthorized." }, { status: 401 });
+      }
+      try {
+        return Response.json(await runMonitors(env));
+      } catch (err) {
+        return Response.json({ error: err instanceof Error ? err.message : "Monitoring run failed." }, { status: 500 });
+      }
+    }
+
     if (request.method === "POST" && url.pathname === "/run") {
       const provided = request.headers.get("x-cleanup-secret");
       if (!env.CLEANUP_SHARED_SECRET || provided !== env.CLEANUP_SHARED_SECRET) {
@@ -117,7 +159,15 @@ export default {
   /** Cloudflare invokes this directly on the Cron Trigger schedule
    * configured in wrangler.toml — no HTTP request, no external pinger,
    * involved at all. */
-  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+  async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (event.cron === MONITOR_CRON) {
+      ctx.waitUntil(
+        runMonitors(env)
+          .then((r) => console.log(JSON.stringify({ job: "monitors", ...r })))
+          .catch((err) => console.log(JSON.stringify({ job: "monitors", ok: false, error: err instanceof Error ? err.message : String(err) })))
+      );
+      return;
+    }
     ctx.waitUntil(
       runCleanup(env).then((result) => {
         // Cloudflare's dashboard captures console output from scheduled

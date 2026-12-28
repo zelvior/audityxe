@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
 /**
- * Daily (vercel.json) check of each due monitor with a fast audit. A drop of at least the
+ * Daily check of each due monitor. The Cloudflare Worker in cloudflare-worker/ calls this at 08:00 UTC with a fast audit. A drop of at least the
  * monitor's threshold since the last check sends a web push to the owner's devices and posts to
  * their Slack or Discord webhook, if one is set. CRON_SECRET protects it, like the other crons.
  * One failing site never stops the rest.

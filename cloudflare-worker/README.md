@@ -102,7 +102,9 @@ npx wrangler login   # opens a browser to authorize Wrangler against your Cloudf
 npx wrangler secret put FIREBASE_PROJECT_ID
 npx wrangler secret put GOOGLE_CLIENT_EMAIL
 npx wrangler secret put GOOGLE_PRIVATE_KEY      # paste the full PEM, literal \n or real newlines both work
-npx wrangler secret put CLEANUP_SHARED_SECRET   # any long random string — protects the manual POST /run endpoint
+npx wrangler secret put CLEANUP_SHARED_SECRET   # any long random string — protects the manual POST /run and /run-monitors endpoints
+npx wrangler secret put CRON_SECRET             # the same value as the Next.js app's CRON_SECRET (monitoring job)
+npx wrangler secret put APP_ORIGIN              # the app's public https origin, e.g. https://your-app.example (no trailing slash)
 ```
 
 For local development, copy the placeholder template and fill in real values:
@@ -121,8 +123,11 @@ npm run deploy
 ```
 
 Wrangler prints the Worker's URL (`https://audityxe-cleanup-worker.<your-subdomain>.workers.dev`).
-The Cron Trigger from `wrangler.toml` (`0 */4 * * *` — every 4 hours) is registered automatically
-on deploy; no extra dashboard step needed.
+Two Cron Triggers from `wrangler.toml` are registered automatically on deploy:
+
+- `0 */4 * * *` — every 4 hours: the cleanup jobs.
+- `0 8 * * *` — 08:00 UTC daily: the site-monitoring job. It calls `GET /api/cron/monitors`
+  on the Next.js app with `CRON_SECRET`, so the audit engine runs in the app.
 
 ### 5. Verify it actually works
 
@@ -130,6 +135,13 @@ on deploy; no extra dashboard step needed.
 curl https://audityxe-cleanup-worker.<your-subdomain>.workers.dev/health
 
 curl -X POST https://audityxe-cleanup-worker.<your-subdomain>.workers.dev/run \
+  -H "x-cleanup-secret: <your CLEANUP_SHARED_SECRET>"
+```
+
+To trigger the monitoring job on demand:
+
+```bash
+curl -X POST https://audityxe-cleanup-worker.<your-subdomain>.workers.dev/run-monitors \
   -H "x-cleanup-secret: <your CLEANUP_SHARED_SECRET>"
 ```
 
