@@ -545,6 +545,11 @@ Summary:
 | `CRUX_API_KEY` | ➖ | Real-User Experience (CrUX) module — aggregated Core Web Vitals from real Chrome users. Falls back to `PAGESPEED_API_KEY` if unset |
 | `AI_API_KEY` / `AI_BASE_URL` / `AI_MODEL` | ➖ | Written verdict + promo copy. Scores never depend on this |
 | `GEMINI_API_KEY` / `GEMINI_MODEL` | ➖ | Alternative AI provider |
+| `PAYMENT_SITE_URL` | ➖ | Optional `https://` origin for payment return and IPN URLs. Empty = adaptive (request host if ours, else `https://audityxe.vercel.app`) |
+| `KELVIQ_SERVER_API_KEY` | ➖ | Enables card checkout (Kelviq). Server-side only |
+| `KELVIQ_WEBHOOK_SECRET` | ➖ | **Required with card checkout.** Verifies Kelviq webhooks (`kq_whsec_…`) |
+| `KELVIQ_PLAN_STANDARD` / `KELVIQ_PLAN_PRO` | ➖ | Kelviq plan identifiers (can also be set in Admin → Content → Kelviq) |
+| `KELVIQ_ENV` | ➖ | `sandbox` or `production`. Chooses the Kelviq API host |
 | `NOWPAYMENTS_API_KEY` | ➖ | Enables crypto checkout |
 | `NOWPAYMENTS_IPN_SECRET` | ⚠️ | **Mandatory if the API key is set** — checkout refuses to start without it |
 | `NEXT_PUBLIC_DONATION_URL` | ➖ | Footer Sponsor button target |

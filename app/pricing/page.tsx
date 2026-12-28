@@ -49,23 +49,26 @@ function buildBuyMailto(params: {
 export default function PricingPage() {
   // Prices an admin has changed (Admin → Content → Prices) override the defaults in lib/plans.ts.
   const [livePrices, setLivePrices] = useState<{ standard?: number; pro?: number }>({});
-  // Card can be paused by an admin. When it is, only crypto is offered.
-  const [cardEnabled, setCardEnabled] = useState(true);
+  // Card can be paused by an admin. null = not known yet. Until the server answers we neither show
+  // the switch nor offer crypto-only, and if the request fails we fail closed to crypto.
+  const [cardEnabled, setCardEnabled] = useState<boolean | null>(null);
+  // Card (Kelviq) is the default. Crypto (NOWPayments) stays one click away, and the choice is remembered.
+  const [payMethod, setPayMethod] = useState<"card" | "crypto">("card");
   // Plan name, tagline, and features as edited in admin. Code defaults are used until the request lands.
   const [planCopy, setPlanCopy] = useState<Partial<Record<PlanId, { name: string; tagline: string; features: string[] }>>>({});
   useEffect(() => {
     fetch("/api/pricing")
       .then((r) => (r.ok ? r.json() : null))
       .then((p) => {
-        if (!p) return;
+        if (!p) {
+          setCardEnabled(false);
+          return;
+        }
         setLivePrices(p);
         if (p.plans) setPlanCopy(p.plans);
-        if (p.cardEnabled === false) {
-          setCardEnabled(false);
-          setPayMethod("crypto");
-        }
+        setCardEnabled(p.cardEnabled === true);
       })
-      .catch(() => {});
+      .catch(() => setCardEnabled(false));
   }, []);
   const priceOf = (id: PlanId) => (id === "standard" ? livePrices.standard : id === "pro" ? livePrices.pro : undefined) ?? PLANS[id].priceUsd;
   const { user, getToken } = useAuth();
@@ -86,8 +89,6 @@ export default function PricingPage() {
   const [cryptoError, setCryptoError] = useState("");
   const [subBusy, setSubBusy] = useState<"standard" | "pro" | null>(null);
   const [subMessage, setSubMessage] = useState("");
-  // Card (Kelviq) is the default. Crypto (NOWPayments) stays one click away, and the choice is remembered.
-  const [payMethod, setPayMethod] = useState<"card" | "crypto">("card");
   const [cardBusy, setCardBusy] = useState<"standard" | "pro" | null>(null);
   useEffect(() => {
     try {
@@ -96,7 +97,10 @@ export default function PricingPage() {
       /* storage unavailable: keep the default */
     }
   }, []);
+  // What the plan cards actually show. Card only when the server confirms it is enabled.
+  const method: "card" | "crypto" = cardEnabled === false ? "crypto" : payMethod;
   function chooseMethod(next: "card" | "crypto") {
+    if (cardEnabled === false) return;
     setPayMethod(next);
     setCryptoError("");
     try {
@@ -303,7 +307,7 @@ export default function PricingPage() {
 
           <SiteNote id="pricingNote" className="text-center text-sm text-text-secondary mb-6 max-w-2xl mx-auto" />
 
-          {cardEnabled && (
+          {cardEnabled === true && (
           <div role="radiogroup" aria-label="Payment method" className="max-w-xs mx-auto mb-8 grid grid-cols-2 gap-1 p-1 rounded-card glass text-xs font-semibold">
             {(
               [
@@ -315,10 +319,10 @@ export default function PricingPage() {
                 key={id}
                 type="button"
                 role="radio"
-                aria-checked={payMethod === id}
+                aria-checked={method === id}
                 onClick={() => chooseMethod(id)}
                 className={`flex items-center justify-center gap-1.5 py-2 rounded-[10px] transition ${
-                  payMethod === id ? "bg-primary text-white" : "text-text-secondary hover:text-text-primary"
+                  method === id ? "bg-primary text-white" : "text-text-secondary hover:text-text-primary"
                 }`}
               >
                 <Icon size={13} /> {label}
@@ -389,7 +393,7 @@ export default function PricingPage() {
                     </Link>
                   ) : (
                     <div className="space-y-2">
-                      {payMethod === "card" ? (
+                      {method === "card" ? (
                         <>
                           <button
                             onClick={() => handleCardBuy(plan.id as "standard" | "pro")}
