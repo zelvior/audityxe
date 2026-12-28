@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { dragOffset, sheetReleaseAction, motionDurationMs, SHEET_DISMISS_DISTANCE_PX } from "../lib/motion";
+import { dragOffset, sheetReleaseAction, motionDurationMs, magneticOffset, easeOutCubic, SHEET_DISMISS_DISTANCE_PX } from "../lib/motion";
 
 // Dragging down follows the pointer one to one.
 assert.equal(dragOffset(0), 0);
@@ -26,3 +26,17 @@ assert.ok(mid > 160 && mid < 380, "medium moves fall between");
 assert.equal(motionDurationMs(300, true), 0, "reduced motion is instant");
 
 console.log("motion tests passed");
+
+// Magnetic buttons: centred pointer does nothing, edges shift by the maximum, and beyond is clamped.
+assert.equal(magneticOffset(100, 100, 50, 6), 0, "centred pointer: no shift");
+assert.equal(magneticOffset(150, 100, 50, 6), 6, "pointer at the right edge: full shift");
+assert.equal(magneticOffset(400, 100, 50, 6), 6, "pointer far outside: clamped");
+assert.equal(magneticOffset(50, 100, 50, 6), -6, "left edge shifts the other way");
+assert.equal(magneticOffset(120, 100, 0, 6), 0, "zero-size element is ignored");
+console.log("magnetic tests passed");
+
+assert.equal(easeOutCubic(0), 0, "count-up starts at zero");
+assert.equal(easeOutCubic(1), 1, "count-up ends exactly on the value");
+assert.ok(easeOutCubic(0.5) > 0.8, "count-up moves quickly at first");
+assert.equal(easeOutCubic(2), 1, "time past the end is clamped");
+console.log("count-up tests passed");

@@ -29,3 +29,20 @@ export function motionDurationMs(distancePx: number, reducedMotion: boolean): nu
   if (reducedMotion) return 0;
   return Math.round(Math.min(380, Math.max(160, distancePx * 0.6)));
 }
+
+/**
+ * How far a magnetic button shifts toward the pointer along one axis. `pointer` and `center` are in
+ * the same units, `half` is half the element's size on that axis, and `max` is the furthest shift
+ * in px. The shift is clamped, so the element never follows the pointer beyond `max`.
+ */
+export function magneticOffset(pointer: number, center: number, half: number, max: number): number {
+  if (half <= 0) return 0;
+  const n = Math.max(-1, Math.min(1, (pointer - center) / half));
+  return n * max;
+}
+
+/** Ease-out cubic for `t` in [0, 1]: fast start, soft landing. Used for count-up numbers. */
+export function easeOutCubic(t: number): number {
+  const c = Math.max(0, Math.min(1, t));
+  return 1 - Math.pow(1 - c, 3);
+}

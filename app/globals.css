@@ -179,7 +179,13 @@ p {
 }
 
 .glass {
-  background: rgb(var(--color-surface) / 0.82);
+  background-color: rgb(var(--color-surface) / 0.82);
+  /* Cursor spotlight. MotionRoot moves the glow to the pointer on mouse devices. */
+  background-image: radial-gradient(
+    circle at var(--spot-x, 50%) var(--spot-y, 50%),
+    rgb(var(--color-primary) / var(--spot-a, 0)),
+    transparent 42%
+  );
   backdrop-filter: blur(16px) saturate(160%);
   -webkit-backdrop-filter: blur(16px) saturate(160%);
   border: 1px solid rgb(var(--color-border) / 0.9);
@@ -415,5 +421,51 @@ p {
   }
   .sheet-panel {
     transition: none !important;
+  }
+}
+
+/* Reveal on scroll. Hidden only once the script has marked the page motion-ready, so pages
+   without JavaScript still show everything. The animation uses backwards fill and no transform
+   is left behind, so sticky and fixed children inside a revealed section keep working. */
+html.motion-ready [data-reveal]:not([data-revealed]) {
+  opacity: 0;
+}
+[data-revealed] {
+  animation: reveal-up var(--dur-slow) var(--ease-out) backwards;
+}
+@keyframes reveal-up {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Scroll progress: a 2px bar across the top. MotionRoot sets --scroll from 0 to 1. */
+.scroll-progress {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  z-index: 60;
+  pointer-events: none;
+  background: rgb(var(--color-primary));
+  transform-origin: 0 50%;
+  transform: scaleX(var(--scroll, 0));
+}
+
+/* Magnetic primary buttons move with the individual `translate` property, which stacks with the
+   press squash and any hover transform instead of replacing them. */
+
+@media (prefers-reduced-motion: reduce) {
+  [data-revealed] {
+    animation: none !important;
+  }
+  html.motion-ready [data-reveal]:not([data-revealed]) {
+    opacity: 1;
   }
 }
