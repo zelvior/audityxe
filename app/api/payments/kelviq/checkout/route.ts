@@ -3,6 +3,7 @@ import { requireAuth, AuthError } from "@/lib/auth-server";
 import { createKelviqCheckout, ensureKelviqCustomer, kelviqConfigError, PaidPlan } from "@/lib/kelviq";
 import { getKelviqRuntime } from "@/lib/kelviq-settings";
 import { paymentSiteUrl } from "@/lib/payment-site-url";
+import { withDeadline } from "@/lib/deadline";
 import { enforceAbuseControls, denyResponse } from "@/lib/abuse/enforce";
 
 export const runtime = "nodejs";
@@ -10,6 +11,12 @@ export const dynamic = "force-dynamic";
 export const maxDuration = 30;
 
 const UNAVAILABLE = "Card checkout is temporarily unavailable. Try crypto, or try again shortly.";
+const SLOW = "Card checkout is taking longer than expected. Please try again, or pay with crypto.";
+// Kelviq calls (customer lookup, customer create, checkout) must finish inside maxDuration. If they
+// don't, the platform kills the function and the browser gets a non-JSON 502. Answer in JSON first.
+const CHECKOUT_BUDGET_MS = 22_000;
+const CHECKOUT_DEADLINE = "checkout deadline exceeded";
+
 
 /**
  * Card checkout through Kelviq. The plan and price are chosen server-side. The client sends only
@@ -47,21 +54,34 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Add an email address to your account to pay by card." }, { status: 400 });
     }
 
-    await ensureKelviqCustomer({ uid: identity.uid, email: identity.email });
-    const checkoutUrl = await createKelviqCheckout({
-      plan: plan as PaidPlan,
-      planIdentifier,
-      uid: identity.uid,
-      email: identity.email,
-      siteUrl: paymentSiteUrl(req),
-    });
+    const siteUrl = paymentSiteUrl(req);
+    const uid = identity.uid;
+    const email: string = identity.email;
+    const checkoutUrl = await withDeadline(
+      (async () => {
+        await ensureKelviqCustomer({ uid, email });
+        return createKelviqCheckout({
+          plan: plan as PaidPlan,
+          planIdentifier,
+          uid,
+          email,
+          siteUrl,
+        });
+      })(),
+      CHECKOUT_BUDGET_MS,
+      CHECKOUT_DEADLINE
+    );
     return NextResponse.json({ checkoutUrl });
   } catch (err) {
     if (err instanceof AuthError) {
       return NextResponse.json({ error: "Sign in to upgrade." }, { status: 401 });
     }
     // Operator detail goes to the logs only. It never reaches the browser.
-    console.error("[kelviq/checkout] failed:", err instanceof Error ? err.message : String(err));
+    const message = err instanceof Error ? err.message : String(err);
+    console.error("[kelviq/checkout] failed:", message);
+    if (message === CHECKOUT_DEADLINE) {
+      return NextResponse.json({ error: SLOW }, { status: 504 });
+    }
     return NextResponse.json({ error: UNAVAILABLE }, { status: 502 });
   }
 }
