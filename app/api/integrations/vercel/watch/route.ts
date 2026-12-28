@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, AuthError } from "@/lib/auth-server";
 import { isTrustedOrigin } from "@/lib/security";
-import { isSafeVercelId, listVercelProjects } from "@/lib/integrations/vercel";
+import { isSafeVercelId, listVercelProjects, vercelAccessToken } from "@/lib/integrations/vercel";
 import { getVercelConnection, setVercelWatch } from "@/lib/integrations/store";
 
 export const runtime = "nodejs";
@@ -19,7 +19,7 @@ export async function POST(req: NextRequest) {
 
     const conn = await getVercelConnection(identity.uid);
     if (!conn) return NextResponse.json({ error: "Connect Vercel first." }, { status: 409 });
-    const live = await listVercelProjects(conn.accessToken, conn.teamId);
+    const live = await listVercelProjects(await vercelAccessToken(conn.installationId), conn.teamId);
     const project = live.find((p) => p.id === projectId);
     if (!project) return NextResponse.json({ error: "Project not found." }, { status: 404 });
 

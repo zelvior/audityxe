@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { ArrowLeft, LogOut, Loader2, Zap, Mail, ShieldCheck, RefreshCw, BadgeCheck, Settings as SettingsIcon, Tag, LayoutDashboard } from "lucide-react";
+import { ArrowLeft, LogOut, Loader2, Zap, Mail, ShieldCheck, RefreshCw, BadgeCheck, Settings as SettingsIcon, Tag, LayoutDashboard, Plug } from "lucide-react";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 import MySitesHistory from "@/components/MySitesHistory";
@@ -331,6 +331,14 @@ function AccountPageInner() {
               ))}
             </div>
           )}
+
+          <Link
+            href="/connections"
+            className="w-full flex items-center justify-center gap-2 py-3 rounded-card glass text-sm font-semibold hover:border-[rgb(var(--color-text-primary)/0.2)] transition mb-3"
+          >
+            <Plug size={16} />
+            Connections
+          </Link>
 
           <Link
             href="/settings"

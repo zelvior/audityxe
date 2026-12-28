@@ -1,10 +1,10 @@
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "../firebase/admin";
-import { encryptSecret, decryptSecret } from "../crypto";
 import { isSafeVercelId } from "./vercel";
 
 // Vercel connections, one document per user: vercel_connections/{uid}.
-// Stored: the encrypted access token, the team id if the install is for a team, and per project:
+// Stored: the installation id (not a secret; tokens are minted on demand and never saved), the team
+// id if the install is for a team, and per project:
 // its name, whether it's watched, the last checked deployment id (to avoid re-auditing the same
 // build), and the last score, URL and time. No findings or page content are kept.
 
@@ -21,27 +21,26 @@ export interface WatchedVercelProject {
 
 export interface VercelConnection {
   uid: string;
-  accessToken: string;
+  installationId: string;
   teamId: string | null;
   projects: Record<string, WatchedVercelProject>;
 }
 
 type StoredDoc = {
-  encryptedToken?: string;
+  installationId?: string;
   teamId?: string | null;
   projects?: Record<string, WatchedVercelProject>;
 };
 
 function toConnection(uid: string, data: StoredDoc): VercelConnection | null {
-  const token = data.encryptedToken ? decryptSecret(data.encryptedToken) : null;
-  if (!token) return null;
-  return { uid, accessToken: token, teamId: data.teamId ?? null, projects: data.projects ?? {} };
+  if (!data.installationId || !isSafeVercelId(data.installationId)) return null;
+  return { uid, installationId: data.installationId, teamId: data.teamId ?? null, projects: data.projects ?? {} };
 }
 
-export async function saveVercelConnection(uid: string, accessToken: string, teamId: string | null): Promise<void> {
+export async function saveVercelConnection(uid: string, installationId: string, teamId: string | null): Promise<void> {
   await adminDb().collection(COLLECTION).doc(uid).set(
     {
-      encryptedToken: encryptSecret(accessToken),
+      installationId,
       teamId,
       projects: {},
       updatedAt: new Date().toISOString(),

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createCodeVerifier, codeChallengeS256, createOAuthStateId } from "../lib/pkce";
 import { shouldCheckDeployment, deploymentHost, deploymentAuditUrl } from "../lib/vercel-checks";
 import { buildOpenRouterAuthUrl, OPENROUTER_BASE_URL } from "../lib/integrations/openrouter";
-import { buildVercelInstallUrl, buildTokenBody, isSafeVercelId } from "../lib/integrations/vercel";
+import { buildVercelInstallUrl, buildTokenBody, buildClientCredentialsBody, isSafeVercelId } from "../lib/integrations/vercel";
 
 // RFC 7636, appendix B: the verifier and challenge must match exactly.
 assert.equal(
@@ -48,5 +48,12 @@ assert.equal(body.get("code"), "code1");
 assert.equal(isSafeVercelId("prj_abc123"), true);
 assert.equal(isSafeVercelId("prj abc"), false, "ids with spaces are rejected");
 assert.equal(isSafeVercelId("../etc"), false, "path traversal is rejected");
+
+// Short-lived tokens: client_credentials with the installation id, and never a scope parameter.
+const cc = buildClientCredentialsBody("icfg_abc123");
+assert.equal(cc.get("grant_type"), "client_credentials");
+assert.equal(cc.get("installation_id"), "icfg_abc123");
+assert.equal(cc.has("scope"), false, "scope is not sent; the install approves it");
+assert.equal(cc.has("client_secret"), false, "credentials go in the Basic header, not the body");
 
 console.log("integration tests passed");

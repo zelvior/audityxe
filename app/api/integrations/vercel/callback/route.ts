@@ -18,8 +18,8 @@ export async function GET(req: NextRequest) {
   try {
     const record = await consumeOAuthState(state, "vercel");
     if (!record) return back("expired");
-    const token = await exchangeVercelCode(code, `${site}/api/integrations/vercel/callback`);
-    await saveVercelConnection(record.uid, token.accessToken, token.teamId);
+    const install = await exchangeVercelCode(code, `${site}/api/integrations/vercel/callback`);
+    await saveVercelConnection(record.uid, install.installationId, install.teamId);
     return back("connected");
   } catch {
     return back("error");

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, AuthError } from "@/lib/auth-server";
 import { isTrustedOrigin } from "@/lib/security";
-import { listVercelProjects } from "@/lib/integrations/vercel";
+import { listVercelProjects, vercelAccessToken } from "@/lib/integrations/vercel";
 import { getVercelConnection, deleteVercelConnection } from "@/lib/integrations/store";
 
 export const runtime = "nodejs";
@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
     const conn = await getVercelConnection(identity.uid);
     if (!conn) return NextResponse.json({ connected: false, projects: [] });
     try {
-      const live = await listVercelProjects(conn.accessToken, conn.teamId);
+      const live = await listVercelProjects(await vercelAccessToken(conn.installationId), conn.teamId);
       const projects = live.map((p) => {
         const saved = conn.projects[p.id];
         return {

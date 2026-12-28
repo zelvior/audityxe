@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { runAudit } from "@/lib/analyze";
 import { isRegression, alertText } from "@/lib/monitors";
 import { shouldCheckDeployment, deploymentHost, deploymentAuditUrl } from "@/lib/vercel-checks";
-import { latestProductionDeployment } from "@/lib/integrations/vercel";
+import { latestProductionDeployment, vercelAccessToken } from "@/lib/integrations/vercel";
 import { listVercelConnections, recordVercelCheck } from "@/lib/integrations/store";
 import { sendPayloadToAccount } from "@/lib/push";
 
@@ -32,6 +32,14 @@ export async function GET(req: NextRequest) {
 
   const connections = await listVercelConnections(MAX_CONNECTIONS_PER_RUN);
   for (const conn of connections) {
+    let token: string;
+    try {
+      token = await vercelAccessToken(conn.installationId);
+    } catch {
+      // Uninstalled or refused. Skip the rest of this account; the user sees a reconnect prompt.
+      failed.push(`installation ${conn.uid}`);
+      continue;
+    }
     for (const [projectId, project] of Object.entries(conn.projects)) {
       if (!project.watch) continue;
       if (checks >= MAX_CHECKS_PER_RUN) {
@@ -39,7 +47,7 @@ export async function GET(req: NextRequest) {
         continue;
       }
       try {
-        const latest = await latestProductionDeployment(conn.accessToken, conn.teamId, projectId);
+        const latest = await latestProductionDeployment(token, conn.teamId, projectId);
         if (!shouldCheckDeployment(project.lastDeploymentUid, latest?.uid)) continue;
         const host = latest ? deploymentHost(latest) : null;
         if (!latest || !host) {
