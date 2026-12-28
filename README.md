@@ -286,7 +286,7 @@ collections `abuse_*`; raw IPs/fingerprints are never stored — only HMACs):
   Server cross-checks the declared UA/language against the real request headers.
 - **Account / device / IP graph** — every registration links account <-> device <-> network
   (`/api/device/register`, called by `components/DeviceGuard.tsx`); the admin page
-  (`/admin/abuse`) renders it and finds rings, ban evasion and account farming.
+  (`/admin?section=abuse`) renders it and finds rings, ban evasion and account farming.
 - **Risk scoring** (`lib/abuse/risk.ts`, pure + unit-tested) -> low / medium / high / critical.
   Higher risk shrinks rate limits; critical blocks.
 - **Rate limits & quotas** — per-IP (IPv6 collapsed to /64), per-device and per-account
@@ -563,7 +563,7 @@ Summary:
 
 ## Admin panel
 
-All admin pages share one shell (`components/admin/AdminShell.tsx`: verified `ADMIN_EMAILS` session +
+The whole admin panel is one page, `/admin`, with one password prompt per visit. Sections are picked with `?section=` (old `/admin/<name>` URLs redirect there). The shell (`components/admin/AdminShell.tsx`: verified `ADMIN_EMAILS` session +
 the admin password) and every list is **cursor-paginated** (`lib/admin-paginate.ts`) — a page reads at
 most 51 documents however large the collection is, so it works at any scale. If a filtered query needs a
 Firestore composite index that isn't deployed yet, the list still works (it falls back to a
@@ -571,14 +571,14 @@ plain order and says so); deploy `firestore.indexes.json` for the fast path.
 
 | Page | What you can do |
 | --- | --- |
-| `/admin/users` | Search by email / name / UID, filter by plan and status, **verify** an email, change plan, **block / suspend / unblock**, reset usage, sign out everywhere, and set a **custom daily quota and per-minute rate limit** per user (overrides the plan, takes effect within 30 s; users with a custom quota skip the free device-trial cap). |
-| `/admin/payments` | Transactions with a 30-day summary, a **failed / expired / partial** queue, **refunds** (records the refund and can take back the access it bought — the money itself is returned from the NOWPayments dashboard, there is no crypto-refund API), manual **credit** of a payment that really succeeded, notes, and a configurable **commission / fee** shown in the net figure. The IPN now records failed/expired/partially-paid/refunded notifications (it used to drop them) without ever crediting them. |
-| `/admin/content` | **Prices** (checkout and the pricing page use the new price immediately; recurring NOWPayments subscription plans keep the price they were created with), plain-text site notes (pricing page, footer), showcase **categories**, and showcase **listings** (hide, feature, categorise, delete). Banners stay on `/admin/announcement`. |
-| `/admin/retention` | Per-collection **data-retention limits** that the Cloudflare Worker enforces (below). |
+| `/admin?section=users` | Search by email / name / UID, filter by plan and status, **verify** an email, change plan, **block / suspend / unblock**, reset usage, sign out everywhere, and set a **custom daily quota and per-minute rate limit** per user (overrides the plan, takes effect within 30 s; users with a custom quota skip the free device-trial cap). |
+| `/admin?section=payments` | Transactions with a 30-day summary, a **failed / expired / partial** queue, **refunds** (records the refund and can take back the access it bought — the money itself is returned from the NOWPayments dashboard, there is no crypto-refund API), manual **credit** of a payment that really succeeded, notes, and a configurable **commission / fee** shown in the net figure. The IPN now records failed/expired/partially-paid/refunded notifications (it used to drop them) without ever crediting them. |
+| `/admin?section=content` | **Prices** (checkout and the pricing page use the new price immediately; recurring NOWPayments subscription plans keep the price they were created with), plain-text site notes (pricing page, footer), showcase **categories**, and showcase **listings** (hide, feature, categorise, delete). Banners stay on `/admin?section=banner`. |
+| `/admin?section=retention` | Per-collection **data-retention limits** that the Cloudflare Worker enforces (below). |
 
 ### Data retention
 
-Retention policies live in Firestore (`config/retention`) and are edited at `/admin/retention`. The
+Retention policies live in Firestore (`config/retention`) and are edited at `/admin?section=retention`. The
 Cloudflare Worker (`cloudflare-worker/`) reads them on every run, deletes what is past its limit, and
 writes the outcome to `config/retention_status`, which the page shows. The policy registry
 (`lib/retention-core.ts`) is shared by the app and the Worker, so they cannot disagree. `users`,
@@ -700,12 +700,12 @@ why crypto refunds are sent as new transactions.
 ## Redeem codes
 
 For giveaways and comps — instant, free plan access, redeemed at `/account`. Manage them from
-`/admin/redeem-codes` (create one-off codes, or generate a batch of distinct single-use codes for
+`/admin?section=codes` (create one-off codes, or generate a batch of distinct single-use codes for
 something like a launch giveaway). There used to also be a separate percent-off discount code type
 applied manually at checkout — removed, since there's no self-serve checkout flow left for it to
 adjust (NOWPayments' hosted invoice always charges exactly the advertised price), so it was sitting
 half-wired to a checkout path that no longer exists. Redeem codes (`plan_grant`) are unaffected and
-fully supported. The old `/admin/discount-codes` URL 301-redirects to the new one.
+fully supported. The old `/admin/discount-codes` URL 301-redirects to the Redeem codes section.
 
 ## Showcase
 

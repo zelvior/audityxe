@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Search, Settings2, ShieldCheck, MailCheck, LogOut, RotateCcw } from "lucide-react";
-import AdminShell, { useAdminApi } from "@/components/admin/AdminShell";
+import { useAdminApi } from "@/components/admin/AdminShell";
 import { Badge, Card, Modal, Notice, Spinner, TableWrap, btn, btnDanger, btnPrimary, fmtDate, fmtDay, inputCls, td, th, useFlash } from "@/components/admin/ui";
 
 interface Row {
@@ -124,7 +124,7 @@ function UserModal({ uid, onClose, onChanged }: { uid: string; onClose: () => vo
   );
 }
 
-function UsersBody() {
+export function UsersBody() {
   const api = useAdminApi();
   const [rows, setRows] = useState<Row[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -200,13 +200,5 @@ function UsersBody() {
       <div className="flex justify-center">{loading ? <Spinner /> : cursor ? <button className={btn} onClick={() => fetchPage(false, cursor)}>Load more</button> : null}</div>
       {open && <UserModal uid={open} onClose={() => setOpen(null)} onChanged={() => fetchPage(true, null)} />}
     </div>
-  );
-}
-
-export default function AdminUsersPage() {
-  return (
-    <AdminShell title="User management" subtitle="View, verify, block and manage users, with custom quotas and rate limits. Handles any number of users.">
-      <UsersBody />
-    </AdminShell>
   );
 }

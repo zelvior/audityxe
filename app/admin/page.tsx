@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useState, useCallback, useMemo } from "react";
-import { useRouter } from "next/navigation";
+import { useMemo, useState, useEffect, useCallback, Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import {
   Loader2,
   LayoutDashboard,
@@ -30,13 +30,18 @@ import {
   Filter,
   RefreshCw,
   Info,
+  Wallet,
+  FileText,
+  ShieldAlert,
 } from "lucide-react";
-import Header from "@/components/Header";
-import Footer from "@/components/Footer";
-import { useAuth } from "@/context/AuthContext";
+import AdminShell, { useAdminSession, type AdminSection } from "@/components/admin/AdminShell";
+import { UsersBody } from "@/components/admin/sections/UsersSection";
+import { PaymentsBody } from "@/components/admin/sections/PaymentsSection";
+import { ContentBody } from "@/components/admin/sections/ContentSection";
+import { RetentionBody } from "@/components/admin/sections/RetentionSection";
+import { AbuseSection } from "@/components/admin/sections/AbuseSection";
 import { PLANS, PlanId } from "@/lib/plans";
 import { fetchJson } from "@/lib/fetch-json";
-import PasswordInput from "@/components/PasswordInput";
 
 /** Shared by every tab below that offers a CSV export — quotes/escapes
  * per RFC 4180 and triggers a client-side download, no server round
@@ -83,18 +88,6 @@ function ExportCsvButton({ onExport, label = "Export CSV" }: { onExport: () => v
     </button>
   );
 }
-
-type Tab = "dashboard" | "codes" | "users" | "audits" | "announcement" | "activity" | "api-keys";
-
-const TABS: { id: Tab; label: string; icon: any }[] = [
-  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { id: "codes", label: "Redeem Codes", icon: Tag },
-  { id: "users", label: "Users", icon: ShieldCheck },
-  { id: "audits", label: "Audits", icon: Gauge },
-  { id: "api-keys", label: "API Keys", icon: KeyRound },
-  { id: "announcement", label: "Announcement", icon: Megaphone },
-  { id: "activity", label: "Activity", icon: History },
-];
 
 /* ── shared types ─────────────────────────────────────────────────── */
 interface DailyStatPoint {
@@ -196,153 +189,6 @@ function StatCard({ icon: Icon, label, value }: { icon: any; label: string; valu
       </div>
       <p className="text-2xl font-display font-bold">{value}</p>
     </div>
-  );
-}
-
-export default function AdminHubPage() {
-  const { user, loading, getToken } = useAuth();
-  const router = useRouter();
-
-  const [denyReason, setDenyReason] = useState("");
-  const [isAdmin, setIsAdmin] = useState(false);
-  const [adminPassword, setAdminPassword] = useState("");
-  const [passwordEntered, setPasswordEntered] = useState("");
-  const [passwordError, setPasswordError] = useState("");
-  const [checkingPassword, setCheckingPassword] = useState(false);
-  const [tab, setTab] = useState<Tab>("dashboard");
-
-  useEffect(() => {
-    if (!loading && !user) router.replace("/login?redirect=/admin");
-  }, [loading, user, router]);
-
-  useEffect(() => {
-    if (!denyReason) return;
-    const t = setTimeout(() => router.replace("/account"), 6000);
-    return () => clearTimeout(t);
-  }, [denyReason, router]);
-
-  /* verify against any admin GET endpoint once */
-  const verifyPassword = useCallback(async () => {
-    if (!adminPassword.trim() || checkingPassword || !user) return;
-    setCheckingPassword(true);
-    setPasswordError("");
-    try {
-      const token = await getToken();
-      const { ok, status, data, error } = await fetchJson<{ stats: AdminStats; code?: string }>("/api/admin/stats", {
-        headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), "x-admin-password": adminPassword },
-      });
-      if (status === 403) {
-        if ((data as any)?.code === "NOT_ADMIN") {
-          setDenyReason(
-            `Signed in as ${user.email || "unknown email"} — this address isn't in ADMIN_EMAILS. Add it (comma-separated) in your Vercel env vars and redeploy.`
-          );
-          return;
-        }
-        setPasswordError(error || "Incorrect admin password.");
-        return;
-      }
-      if (status === 429) {
-        setPasswordError(error || "Too many attempts. Try again later.");
-        return;
-      }
-      if (status === 401) {
-        setDenyReason("Your session couldn't be verified — try signing out and back in.");
-        return;
-      }
-      if (!ok) throw new Error(error || "Something went wrong.");
-      setIsAdmin(true);
-      setPasswordEntered(adminPassword);
-    } catch (err) {
-      setPasswordError(err instanceof Error ? err.message : "Something went wrong.");
-    } finally {
-      setCheckingPassword(false);
-    }
-  }, [adminPassword, checkingPassword, user, getToken]);
-
-  if (loading || !user) {
-    return (
-      <main className="min-h-screen flex items-center justify-center">
-        <Loader2 size={22} className="animate-spin text-text-secondary" />
-      </main>
-    );
-  }
-
-  if (denyReason) {
-    return (
-      <main className="min-h-screen flex items-center justify-center px-4">
-        <div className="glass rounded-card p-6 max-w-sm text-center">
-          <p className="text-sm font-semibold mb-2 text-rose">Admin access denied</p>
-          <p className="text-xs text-text-secondary mb-4">{denyReason}</p>
-          <p className="text-xs text-text-secondary/60">Redirecting to your account in a few seconds…</p>
-        </div>
-      </main>
-    );
-  }
-
-  if (!isAdmin) {
-    return (
-      <>
-        <Header />
-        <main className="min-h-screen flex items-center justify-center px-4">
-          <div className="glass rounded-card p-6 w-full max-w-sm">
-            <span className="text-sm font-semibold mb-3 block">Admin password required</span>
-            <PasswordInput
-              value={adminPassword}
-              onChange={(e) => setAdminPassword(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && verifyPassword()}
-              placeholder="Password"
-              autoFocus
-              className="w-full rounded-card bg-[rgb(var(--color-text-primary)/0.045)] border border-border px-3 py-2 text-sm mb-3 focus:outline-none focus:border-primary/50"
-              disabled={checkingPassword}
-            />
-            {passwordError && <p className="text-xs text-rose mb-3">{passwordError}</p>}
-            <button
-              onClick={verifyPassword}
-              disabled={checkingPassword || !adminPassword.trim()}
-              className="w-full py-2 rounded-card bg-primary text-white text-sm font-semibold disabled:opacity-50 flex items-center justify-center gap-2"
-            >
-              {checkingPassword ? <Loader2 size={14} className="animate-spin" /> : "Continue"}
-            </button>
-          </div>
-        </main>
-        <Footer />
-      </>
-    );
-  }
-
-  return (
-    <>
-      <Header />
-      <main className="min-h-screen pt-28 pb-20 px-4 max-w-3xl mx-auto">
-        <h1 className="font-display font-bold text-2xl mb-1 flex items-center gap-2">
-          <LayoutDashboard size={20} className="text-primary" /> Admin Dashboard
-        </h1>
-        <p className="text-sm text-text-secondary mb-6">Everything in one place — no more separate pages or logins.</p>
-
-        <div className="flex flex-wrap gap-2 mb-8">
-          {TABS.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => setTab(t.id)}
-              className={`px-3.5 py-2 rounded-card text-xs font-semibold flex items-center gap-1.5 transition ${
-                tab === t.id ? "bg-primary text-white" : "glass hover:border-[rgb(var(--color-text-primary)/0.2)] text-text-secondary"
-              }`}
-            >
-              <t.icon size={13} /> {t.label}
-            </button>
-          ))}
-        </div>
-
-        {tab === "dashboard" && <DashboardTab getToken={getToken} passwordEntered={passwordEntered} />}
-        {tab === "codes" && <CodesTab getToken={getToken} passwordEntered={passwordEntered} />}
-        {tab === "users" && <UsersTab getToken={getToken} passwordEntered={passwordEntered} />}
-        {tab === "audits" && <AuditsTab getToken={getToken} passwordEntered={passwordEntered} />}
-        {tab === "api-keys" && <ApiKeysTab getToken={getToken} passwordEntered={passwordEntered} />}
-        {tab === "announcement" && <AnnouncementTab getToken={getToken} passwordEntered={passwordEntered} />}
-        {tab === "activity" && <ActivityTab getToken={getToken} passwordEntered={passwordEntered} />}
-      </main>
-      <Footer />
-    </>
   );
 }
 
@@ -904,318 +750,6 @@ function CodesTab({ getToken, passwordEntered }: { getToken: () => Promise<strin
 }
 
 /* ══════════════════════════ USERS TAB ══════════════════════════ */
-function UsersTab({ getToken, passwordEntered }: { getToken: () => Promise<string | null>; passwordEntered: string }) {
-  const [query, setQuery] = useState("");
-  const [users, setUsers] = useState<UserListItem[] | null>(null);
-  const [listError, setListError] = useState("");
-  const [fetching, setFetching] = useState(true);
-  const [actionTarget, setActionTarget] = useState<string | null>(null);
-  const [reasonDraft, setReasonDraft] = useState("");
-  const [untilDraft, setUntilDraft] = useState("");
-  const [pendingAction, setPendingAction] = useState<{ uid: string; type: "ban" | "suspend" | "set-plan" } | null>(null);
-  const [planDraft, setPlanDraft] = useState<"free" | "standard" | "pro">("pro");
-  const [planDaysDraft, setPlanDaysDraft] = useState(30);
-
-  const fetchUsers = useCallback(
-    async (q: string) => {
-      setFetching(true);
-      setListError("");
-      try {
-        const token = await getToken();
-        const { ok, data, error } = await fetchJson<{ users: UserListItem[] }>(`/api/admin/users?q=${encodeURIComponent(q)}`, {
-          headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), "x-admin-password": passwordEntered },
-        });
-        if (!ok || !data) throw new Error(error || "Couldn't load users.");
-        setUsers(data.users);
-      } catch (err) {
-        setListError(err instanceof Error ? err.message : "Something went wrong.");
-      } finally {
-        setFetching(false);
-      }
-    },
-    [getToken, passwordEntered]
-  );
-
-  useEffect(() => {
-    fetchUsers("");
-  }, [fetchUsers]);
-
-  const performAction = useCallback(
-    async (
-      uid: string,
-      action: "ban" | "suspend" | "unban" | "set-plan" | "reset-usage" | "revoke-sessions",
-      extra?: { reason?: string; until?: string; plan?: string; expiresAt?: string | null }
-    ) => {
-      setActionTarget(uid);
-      try {
-        const token = await getToken();
-        const { ok, error } = await fetchJson(`/api/admin/users/${encodeURIComponent(uid)}`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-            "x-admin-password": passwordEntered,
-          },
-          body: JSON.stringify({ action, ...extra }),
-        });
-        if (!ok) throw new Error(error || "Action failed.");
-        setPendingAction(null);
-        setReasonDraft("");
-        setUntilDraft("");
-        fetchUsers(query);
-      } catch (err) {
-        alert(err instanceof Error ? err.message : "Action failed.");
-      } finally {
-        setActionTarget(null);
-      }
-    },
-    [getToken, passwordEntered, fetchUsers, query]
-  );
-
-  const [planFilter, setPlanFilter] = useState<"all" | "free" | "standard" | "pro">("all");
-  const [sortBy, setSortBy] = useState<"newest" | "oldest">("newest");
-  const visibleUsers = useMemo(() => {
-    const filtered = (users || []).filter((u) => planFilter === "all" || u.plan === planFilter);
-    return [...filtered].sort((a, b) => {
-      const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
-      const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
-      return sortBy === "newest" ? tb - ta : ta - tb;
-    });
-  }, [users, planFilter, sortBy]);
-
-  return (
-    <div>
-      <div className="flex flex-wrap gap-2 mb-6">
-        <input
-          type="text"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && fetchUsers(query)}
-          placeholder="Search email or UID"
-          className="flex-1 rounded-card bg-[rgb(var(--color-text-primary)/0.045)] border border-border px-3 py-2 text-sm focus:outline-none focus:border-primary/50"
-        />
-        <button onClick={() => fetchUsers(query)} className="px-4 py-2 rounded-card glass hover:border-[rgb(var(--color-text-primary)/0.2)] flex items-center gap-2 text-sm">
-          <Search size={14} /> Search
-        </button>
-        <div className="flex items-center gap-1.5 px-3 py-2 rounded-card glass text-xs">
-          <Filter size={13} className="text-text-secondary" />
-          <select
-            value={planFilter}
-            onChange={(e) => setPlanFilter(e.target.value as typeof planFilter)}
-            className="bg-transparent focus:outline-none"
-          >
-            <option value="all">All plans</option>
-            <option value="free">Free</option>
-            <option value="standard">Standard</option>
-            <option value="pro">Pro</option>
-          </select>
-        </div>
-        <div className="flex items-center gap-1.5 px-3 py-2 rounded-card glass text-xs">
-          <select
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
-            className="bg-transparent focus:outline-none"
-          >
-            <option value="newest">Newest first</option>
-            <option value="oldest">Oldest first</option>
-          </select>
-        </div>
-        {users && users.length > 0 && (
-          <ExportCsvButton
-            onExport={() =>
-              downloadCsv(
-                `audityxe-users-${new Date().toISOString().slice(0, 10)}.csv`,
-                visibleUsers.map((u) => ({
-                  uid: u.uid,
-                  email: u.email || "",
-                  displayName: u.displayName || "",
-                  plan: u.plan,
-                  moderationStatus: u.moderation.status,
-                  createdAt: u.createdAt || "",
-                }))
-              )
-            }
-          />
-        )}
-      </div>
-
-      {fetching && (
-        <div className="flex items-center gap-2 text-sm text-text-secondary">
-          <Loader2 size={14} className="animate-spin" /> Loading users…
-        </div>
-      )}
-      {listError && !fetching && <p className="text-sm text-rose">{listError}</p>}
-      {!fetching && users && visibleUsers.length === 0 && <p className="text-sm text-text-secondary">No matching users.</p>}
-
-      {!fetching && users && visibleUsers.length > 0 && (
-        <div className="space-y-3">
-          {visibleUsers.map((u) => (
-            <div key={u.uid} className="glass rounded-card p-4">
-              <div className="flex flex-wrap items-center justify-between gap-3 mb-2">
-                <div>
-                  <p className="text-sm font-semibold">{u.email || u.uid}</p>
-                  <p className="text-xs text-text-secondary font-mono">{u.uid}</p>
-                </div>
-                <div className="flex items-center gap-2">
-                  {u.moderation.status === "banned" && <span className="text-xs px-2 py-0.5 rounded-full bg-rose/20 text-rose">Banned</span>}
-                  {u.moderation.status === "suspended" && (
-                    <span className="text-xs px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-400">
-                      Suspended until {u.moderation.until ? new Date(u.moderation.until).toLocaleDateString() : "—"}
-                    </span>
-                  )}
-                  {u.moderation.status === "active" && <span className="text-xs px-2 py-0.5 rounded-full bg-emerald/20 text-emerald">Active</span>}
-                  <span className="text-xs text-text-secondary">{u.plan} plan</span>
-                </div>
-              </div>
-              {u.moderation.reason && u.moderation.status !== "active" && (
-                <p className="text-xs text-text-secondary mb-2">Reason: {u.moderation.reason}</p>
-              )}
-
-              {pendingAction?.uid === u.uid ? (
-                <div className="mt-2 space-y-2 border-t border-border pt-3">
-                  {pendingAction.type === "set-plan" ? (
-                    <>
-                      <div className="flex gap-2">
-                        <select
-                          value={planDraft}
-                          onChange={(e) => setPlanDraft(e.target.value as any)}
-                          className="flex-1 rounded-card bg-[rgb(var(--color-text-primary)/0.045)] border border-border px-3 py-2 text-xs focus:outline-none focus:border-primary/50"
-                        >
-                          <option value="free">Free</option>
-                          <option value="standard">Standard</option>
-                          <option value="pro">Pro</option>
-                        </select>
-                        {planDraft !== "free" && (
-                          <input
-                            type="number"
-                            min={0}
-                            value={planDaysDraft}
-                            onChange={(e) => setPlanDaysDraft(Number(e.target.value))}
-                            placeholder="Days (0 = never)"
-                            className="w-40 rounded-card bg-[rgb(var(--color-text-primary)/0.045)] border border-border px-3 py-2 text-xs focus:outline-none focus:border-primary/50"
-                          />
-                        )}
-                      </div>
-                      <div className="flex gap-2">
-                        <button
-                          onClick={() =>
-                            performAction(u.uid, "set-plan", {
-                              plan: planDraft,
-                              expiresAt: planDraft !== "free" && planDaysDraft > 0 ? new Date(Date.now() + planDaysDraft * 86400000).toISOString() : null,
-                            })
-                          }
-                          disabled={actionTarget === u.uid}
-                          className="px-3 py-1.5 rounded-card bg-primary text-white text-xs font-semibold disabled:opacity-50"
-                        >
-                          {actionTarget === u.uid ? <Loader2 size={12} className="animate-spin" /> : "Apply"}
-                        </button>
-                        <button onClick={() => setPendingAction(null)} className="px-3 py-1.5 rounded-card glass text-xs">
-                          Cancel
-                        </button>
-                      </div>
-                    </>
-                  ) : (
-                    <>
-                      <input
-                        type="text"
-                        value={reasonDraft}
-                        onChange={(e) => setReasonDraft(e.target.value)}
-                        placeholder="Reason (shown to the user)"
-                        className="w-full rounded-card bg-[rgb(var(--color-text-primary)/0.045)] border border-border px-3 py-2 text-xs focus:outline-none focus:border-primary/50"
-                      />
-                      {pendingAction.type === "suspend" && (
-                        <input
-                          type="date"
-                          value={untilDraft}
-                          onChange={(e) => setUntilDraft(e.target.value)}
-                          className="w-full rounded-card bg-[rgb(var(--color-text-primary)/0.045)] border border-border px-3 py-2 text-xs focus:outline-none focus:border-primary/50"
-                        />
-                      )}
-                      <div className="flex gap-2">
-                        <button
-                          onClick={() =>
-                            performAction(u.uid, pendingAction.type, {
-                              reason: reasonDraft,
-                              until: pendingAction.type === "suspend" ? new Date(untilDraft).toISOString() : undefined,
-                            })
-                          }
-                          disabled={actionTarget === u.uid || (pendingAction.type === "suspend" && !untilDraft)}
-                          className="px-3 py-1.5 rounded-card bg-rose text-white text-xs font-semibold disabled:opacity-50"
-                        >
-                          {actionTarget === u.uid ? <Loader2 size={12} className="animate-spin" /> : "Confirm"}
-                        </button>
-                        <button onClick={() => setPendingAction(null)} className="px-3 py-1.5 rounded-card glass text-xs">
-                          Cancel
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </div>
-              ) : (
-                <div className="flex flex-wrap gap-2 mt-2">
-                  {u.moderation.status !== "banned" && (
-                    <button
-                      onClick={() => setPendingAction({ uid: u.uid, type: "ban" })}
-                      className="px-3 py-1.5 rounded-card glass hover:border-rose/40 text-xs flex items-center gap-1.5 text-rose"
-                    >
-                      <Ban size={12} /> Ban
-                    </button>
-                  )}
-                  {u.moderation.status === "active" && (
-                    <button
-                      onClick={() => setPendingAction({ uid: u.uid, type: "suspend" })}
-                      className="px-3 py-1.5 rounded-card glass hover:border-amber-400/40 text-xs flex items-center gap-1.5 text-amber-400"
-                    >
-                      <Clock size={12} /> Suspend
-                    </button>
-                  )}
-                  {u.moderation.status !== "active" && (
-                    <button
-                      onClick={() => performAction(u.uid, "unban")}
-                      disabled={actionTarget === u.uid}
-                      className="px-3 py-1.5 rounded-card glass hover:border-emerald/40 text-xs flex items-center gap-1.5 text-emerald disabled:opacity-50"
-                    >
-                      {actionTarget === u.uid ? <Loader2 size={12} className="animate-spin" /> : <ShieldCheck size={12} />} Unban
-                    </button>
-                  )}
-                  <button
-                    onClick={() => {
-                      setPlanDraft((u.plan as any) || "free");
-                      setPlanDaysDraft(30);
-                      setPendingAction({ uid: u.uid, type: "set-plan" });
-                    }}
-                    className="px-3 py-1.5 rounded-card glass hover:border-primary/40 text-xs flex items-center gap-1.5 text-primary"
-                  >
-                    <Tag size={12} /> Change plan
-                  </button>
-                  <button
-                    onClick={() => performAction(u.uid, "reset-usage")}
-                    disabled={actionTarget === u.uid}
-                    className="px-3 py-1.5 rounded-card glass hover:border-white/30 text-xs flex items-center gap-1.5 disabled:opacity-50"
-                  >
-                    <RotateCcw size={12} /> Reset usage
-                  </button>
-                  <button
-                    onClick={() => {
-                      if (!confirm("Force sign-out on all devices for this user?")) return;
-                      performAction(u.uid, "revoke-sessions");
-                    }}
-                    disabled={actionTarget === u.uid}
-                    className="px-3 py-1.5 rounded-card glass hover:border-white/30 text-xs flex items-center gap-1.5 disabled:opacity-50"
-                  >
-                    <LogOut size={12} /> Revoke sessions
-                  </button>
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/* ══════════════════════════ AUDITS TAB ══════════════════════════ */
 function AuditsTab({ getToken, passwordEntered }: { getToken: () => Promise<string | null>; passwordEntered: string }) {
   const [query, setQuery] = useState("");
   const [audits, setAudits] = useState<AuditListItem[] | null>(null);
@@ -1990,5 +1524,73 @@ function ApiKeysTab({ getToken, passwordEntered }: { getToken: () => Promise<str
         })()}
       </div>
     </div>
+  );
+}
+
+/* ── unified admin panel ─────────────────────────────────────────────
+ * One page for every admin tool. The single password gate lives in
+ * AdminShell. Sections are picked with ?section=<id>. Old URLs such
+ * as /admin/users redirect here (next.config.js).
+ */
+const SECTIONS = [
+  { id: "overview", label: "Overview", icon: LayoutDashboard, title: "Overview", subtitle: "Users, plans, redeem codes and revenue at a glance." },
+  { id: "users", label: "Users", icon: ShieldCheck, title: "User management", subtitle: "View, verify, block and manage users, with custom quotas and rate limits." },
+  { id: "payments", label: "Payments", icon: Wallet, title: "Payments & transactions", subtitle: "Manage payments, refunds and failed transactions, and track commission." },
+  { id: "content", label: "Content", icon: FileText, title: "Content management", subtitle: "Prices, card payments, plan copy, site text, categories and showcase listings." },
+  { id: "codes", label: "Redeem codes", icon: Tag, title: "Redeem codes", subtitle: "Create one-off codes, or generate batches of single-use codes." },
+  { id: "audits", label: "Audits", icon: Gauge, title: "Audits", subtitle: "Recent audit records and badge data." },
+  { id: "api-keys", label: "API keys", icon: KeyRound, title: "API keys", subtitle: "Keys issued for the public API." },
+  { id: "banner", label: "Banner", icon: Megaphone, title: "Site banner", subtitle: "The site-wide announcement banner." },
+  { id: "activity", label: "Activity", icon: History, title: "Activity log", subtitle: "Admin actions, newest first." },
+  { id: "retention", label: "Data retention", icon: Database, title: "Data retention", subtitle: "Keep Firestore small: set how long each kind of data is kept. A Cloudflare Worker enforces it." },
+  { id: "abuse", label: "Abuse", icon: ShieldAlert, title: "Abuse protection", subtitle: "Investigate accounts, devices and networks, and manage bans." },
+] as const satisfies readonly AdminSection[];
+
+type SectionId = (typeof SECTIONS)[number]["id"];
+
+function SectionBody({ id }: { id: SectionId }) {
+  const { getToken, password } = useAdminSession();
+  switch (id) {
+    case "overview":
+      return <DashboardTab getToken={getToken} passwordEntered={password} />;
+    case "users":
+      return <UsersBody />;
+    case "payments":
+      return <PaymentsBody />;
+    case "content":
+      return <ContentBody />;
+    case "codes":
+      return <CodesTab getToken={getToken} passwordEntered={password} />;
+    case "audits":
+      return <AuditsTab getToken={getToken} passwordEntered={password} />;
+    case "api-keys":
+      return <ApiKeysTab getToken={getToken} passwordEntered={password} />;
+    case "banner":
+      return <AnnouncementTab getToken={getToken} passwordEntered={password} />;
+    case "activity":
+      return <ActivityTab getToken={getToken} passwordEntered={password} />;
+    case "retention":
+      return <RetentionBody />;
+    case "abuse":
+      return <AbuseSection />;
+  }
+}
+
+function AdminPanel() {
+  const searchParams = useSearchParams();
+  const requested = searchParams.get("section");
+  const active: SectionId = (SECTIONS.find((s) => s.id === requested)?.id ?? "overview") as SectionId;
+  return (
+    <AdminShell sections={SECTIONS} activeId={active}>
+      <SectionBody id={active} />
+    </AdminShell>
+  );
+}
+
+export default function AdminPage() {
+  return (
+    <Suspense fallback={null}>
+      <AdminPanel />
+    </Suspense>
   );
 }

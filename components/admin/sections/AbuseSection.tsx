@@ -1,14 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
-import Link from "next/link";
-import { ArrowLeft, Loader2, Search, ShieldAlert, ShieldCheck, Ban, Undo2 } from "lucide-react";
-import Header from "@/components/Header";
-import Footer from "@/components/Footer";
-import PasswordInput from "@/components/PasswordInput";
-import { useAuth } from "@/context/AuthContext";
-import { fetchJson } from "@/lib/fetch-json";
+import { Loader2, ShieldAlert, ShieldCheck, Ban, Undo2, Search } from "lucide-react";
+import { useAdminApi } from "@/components/admin/AdminShell";
 
 interface BanDoc { kind: string; key: string; reason: string; until: string | null; auto: boolean; source: string; offense: number; createdAt: string }
 interface EventDoc { id: string; type: string; severity: string; at: string; uid?: string | null; deviceId?: string | null; ipMasked?: string | null; score?: number | null; details?: string | null }
@@ -49,15 +43,8 @@ function GraphView({ g }: { g: GraphRes }) {
   );
 }
 
-export default function AdminAbusePage() {
-  const { user, loading, getToken } = useAuth();
-  const router = useRouter();
-  const [denyReason, setDenyReason] = useState("");
-  const [isAdmin, setIsAdmin] = useState(false);
-  const [pwInput, setPwInput] = useState("");
-  const [pw, setPw] = useState("");
-  const [pwError, setPwError] = useState("");
-  const [busy, setBusy] = useState(false);
+export function AbuseSection() {
+  const api = useAdminApi();
   const [ov, setOv] = useState<Overview | null>(null);
   const [q, setQ] = useState("");
   const [graph, setGraph] = useState<GraphRes | null>(null);
@@ -66,54 +53,30 @@ export default function AdminAbusePage() {
   const [hours, setHours] = useState("24");
   const [reason, setReason] = useState("");
   const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const loadOverview = useCallback(async () => {
+    const r = await api<Overview>("/api/admin/abuse");
+    if (!r.ok || !r.data) {
+      setMsg(r.error || "Failed to load.");
+      return;
+    }
+    setOv(r.data);
+  }, [api]);
 
   useEffect(() => {
-    if (!loading && !user) router.replace("/login?redirect=/admin/abuse");
-  }, [loading, user, router]);
-
-  const call = useCallback(
-    async (url: string, init?: RequestInit, password = pw) => {
-      const token = await getToken();
-      return fetchJson<any>(url, {
-        ...init,
-        headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}), "x-admin-password": password },
-      });
-    },
-    [getToken, pw]
-  );
-
-  const loadOverview = useCallback(
-    async (password = pw) => {
-      const r = await call("/api/admin/abuse", undefined, password);
-      if (r.status === 403) {
-        if (r.data?.code === "NOT_ADMIN") setDenyReason(`Signed in as ${user?.email || "unknown"} — this address isn't in ADMIN_EMAILS.`);
-        else setPwError(r.error || "Incorrect admin password.");
-        return false;
-      }
-      if (r.status === 429) { setPwError(r.error || "Too many attempts."); return false; }
-      if (!r.ok) { setMsg(r.error || "Failed to load."); return false; }
-      setOv(r.data);
-      setIsAdmin(true);
-      return true;
-    },
-    [call, pw, user?.email]
-  );
-
-  async function submitPassword() {
-    if (!pwInput.trim() || busy) return;
-    setBusy(true);
-    setPwError("");
-    setPw(pwInput);
-    await loadOverview(pwInput);
-    setBusy(false);
-  }
+    loadOverview();
+  }, [loadOverview]);
 
   async function investigate(query = q) {
     if (!query.trim()) return;
     setBusy(true);
-    const r = await call(`/api/admin/abuse?view=graph&q=${encodeURIComponent(query.trim())}`);
+    const r = await api<GraphRes>(`/api/admin/abuse?view=graph&q=${encodeURIComponent(query.trim())}`);
     setBusy(false);
-    if (!r.ok) { setMsg(r.error || "Lookup failed."); return; }
+    if (!r.ok || !r.data) {
+      setMsg(r.error || "Lookup failed.");
+      return;
+    }
     setGraph(r.data);
     setMsg(r.data.seed ? "" : "Nothing found for that query.");
   }
@@ -121,43 +84,28 @@ export default function AdminAbusePage() {
   async function act(action: "ban" | "unban" | "clear-strikes", k: string, t: string, extra?: Record<string, unknown>) {
     setBusy(true);
     setMsg("");
-    const r = await call("/api/admin/abuse", { method: "POST", body: JSON.stringify({ action, kind: k, target: t, ...extra }) });
+    const r = await api("/api/admin/abuse", { method: "POST", body: { action, kind: k, target: t, ...extra } });
     setBusy(false);
-    if (!r.ok) { setMsg(r.error || "Action failed."); return; }
+    if (!r.ok) {
+      setMsg(r.error || "Action failed.");
+      return;
+    }
     setMsg(`${action} ok`);
     loadOverview();
     if (graph?.seed) investigate(q || graph.seed.key);
   }
 
-  if (loading || !user) return <main className="min-h-screen flex items-center justify-center"><Loader2 size={22} className="animate-spin text-text-secondary" /></main>;
-  if (denyReason) return <main className="min-h-screen flex items-center justify-center px-4"><div className="glass rounded-card p-6 max-w-sm text-center"><p className="text-sm font-semibold mb-2 text-rose">Admin access denied</p><p className="text-xs text-text-secondary">{denyReason}</p></div></main>;
-
-  if (!isAdmin) {
+  if (!ov) {
     return (
-      <>
-        <Header />
-        <main className="min-h-screen flex items-center justify-center px-4">
-          <div className="glass rounded-card p-6 w-full max-w-sm">
-            <span className="text-sm font-semibold mb-3 block">Admin password required</span>
-            <PasswordInput value={pwInput} onChange={(e) => setPwInput(e.target.value)} onKeyDown={(e) => e.key === "Enter" && submitPassword()} placeholder="Password" autoFocus className="w-full rounded-card bg-[rgb(var(--color-text-primary)/0.045)] border border-border px-3 py-2 text-sm mb-3 focus:outline-none focus:border-primary/50" disabled={busy} />
-            {pwError && <p className="text-xs text-rose mb-3">{pwError}</p>}
-            <button onClick={submitPassword} disabled={busy || !pwInput.trim()} className="w-full py-2 rounded-card bg-primary text-white text-sm font-semibold disabled:opacity-50 flex items-center justify-center gap-2">
-              {busy ? <Loader2 size={14} className="animate-spin" /> : "Continue"}
-            </button>
-          </div>
-        </main>
-        <Footer />
-      </>
+      <div className="flex items-center gap-2 text-sm text-text-secondary">
+        {msg ? msg : <Loader2 size={14} className="animate-spin" />}
+      </div>
     );
   }
 
   const s = ov?.stats24h || {};
   return (
-    <>
-      <Header />
-      <main className="min-h-screen pt-28 pb-20 px-4 max-w-4xl mx-auto">
-        <Link href="/account" className="inline-flex items-center gap-2 text-sm text-text-secondary hover:text-text-primary mb-6"><ArrowLeft size={16} /> Back to account</Link>
-        <h1 className="font-display font-bold text-2xl mb-1 flex items-center gap-2"><ShieldAlert size={20} className="text-primary" /> Abuse Protection</h1>
+    <div>
         <p className="text-sm text-text-secondary mb-2">Mode: <span className="font-mono">{ov?.mode}</span> — admin accounts and any device/network an admin has used are never banned or limited.</p>
         {msg && <p className="text-xs text-primary mb-3">{msg}</p>}
 
@@ -230,8 +178,6 @@ export default function AdminAbusePage() {
             </div>
           )) : <p className="p-3 text-xs text-text-secondary">No events yet.</p>}
         </div>
-      </main>
-      <Footer />
-    </>
+    </div>
   );
 }

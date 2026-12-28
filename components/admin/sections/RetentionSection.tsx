@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Database, Play, RefreshCw, Save, Lock, AlertTriangle } from "lucide-react";
-import AdminShell, { useAdminApi } from "@/components/admin/AdminShell";
+import { useAdminApi } from "@/components/admin/AdminShell";
 import { Badge, Card, Notice, Spinner, TableWrap, btn, btnPrimary, fmtDate, inputCls, td, th, useFlash } from "@/components/admin/ui";
 
 interface Policy { id: string; collection: string; field: string; fieldType: string; label: string; description: string; enabled: boolean; ttlDays: number; defaultTtlDays: number; locked?: boolean; sensitive?: boolean; minTtlDays: number; maxTtlDays: number }
@@ -10,7 +10,7 @@ interface Retention { policies: Policy[]; unverifiedUsers: { enabled: boolean; t
 interface RunSummary { ranAt: string; source: string; results: Record<string, { ok: boolean; deleted?: number; skipped?: string; error?: string }> }
 interface Stat { id: string; total: number | null; eligible: number | null; oldest: string | null; error?: string }
 
-function RetentionBody() {
+export function RetentionBody() {
   const api = useAdminApi();
   const [data, setData] = useState<Retention | null>(null);
   const [draft, setDraft] = useState<Retention | null>(null);
@@ -140,13 +140,5 @@ function RetentionBody() {
       </TableWrap>
       <p className="text-[11px] text-text-secondary">&quot;Size now&quot; and &quot;Over limit&quot; use Firestore count queries and only run when you press <em>Refresh sizes</em>.</p>
     </div>
-  );
-}
-
-export default function AdminRetentionPage() {
-  return (
-    <AdminShell title="Data retention" subtitle="Keep Firestore small: set how long each kind of data is kept. A Cloudflare Worker enforces it.">
-      <RetentionBody />
-    </AdminShell>
   );
 }

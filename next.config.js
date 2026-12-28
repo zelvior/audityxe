@@ -77,7 +77,17 @@ const nextConfig = {
   // was removed — this keeps any bookmark or saved link working.
   async redirects() {
     return [
-      { source: "/admin/discount-codes", destination: "/admin/redeem-codes", permanent: true },
+      { source: "/admin/discount-codes", destination: "/admin?section=codes", permanent: true },
+      // The admin panel is one page now (/admin?section=…). Old per-page URLs keep working.
+      { source: "/admin/dashboard", destination: "/admin?section=overview", permanent: false },
+      { source: "/admin/users", destination: "/admin?section=users", permanent: false },
+      { source: "/admin/payments", destination: "/admin?section=payments", permanent: false },
+      { source: "/admin/content", destination: "/admin?section=content", permanent: false },
+      { source: "/admin/redeem-codes", destination: "/admin?section=codes", permanent: false },
+      { source: "/admin/announcement", destination: "/admin?section=banner", permanent: false },
+      { source: "/admin/activity", destination: "/admin?section=activity", permanent: false },
+      { source: "/admin/retention", destination: "/admin?section=retention", permanent: false },
+      { source: "/admin/abuse", destination: "/admin?section=abuse", permanent: false },
     ];
   },
 };
