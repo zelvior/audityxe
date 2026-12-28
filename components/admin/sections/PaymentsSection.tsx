@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { RefreshCw, Undo2, BadgeCheck, StickyNote } from "lucide-react";
-import AdminShell, { useAdminApi } from "@/components/admin/AdminShell";
+import { useAdminApi } from "@/components/admin/AdminShell";
 import { Badge, Card, Modal, Notice, Spinner, Stat, TableWrap, btn, btnDanger, btnPrimary, fmtDate, inputCls, td, th, useFlash, usd } from "@/components/admin/ui";
 
 interface Pay {
@@ -15,7 +15,7 @@ interface Summary { days: number; scanned: number; truncated: boolean; paidCount
 const TABS = [["", "All"], ["paid", "Paid"], ["failed", "Failed"], ["expired", "Expired"], ["partially_paid", "Partial"], ["refunded", "Refunded"]] as const;
 const tone = (s: string) => (s === "paid" ? "good" : s === "refunded" ? "info" : s === "partially_paid" ? "warn" : "bad");
 
-function PaymentsBody() {
+export function PaymentsBody() {
   const api = useAdminApi();
   const [rows, setRows] = useState<Pay[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -163,13 +163,5 @@ function NoteModal({ p, onClose, onSubmit }: { p: Pay; onClose: () => void; onSu
         <div className="flex justify-end gap-2"><button className={btn} onClick={onClose}>Cancel</button><button className={btnPrimary} disabled={busy} onClick={async () => { setBusy(true); await onSubmit({ note, dismissed }); setBusy(false); }}>Save</button></div>
       </div>
     </Modal>
-  );
-}
-
-export default function AdminPaymentsPage() {
-  return (
-    <AdminShell title="Payments & transactions" subtitle="Manage payments, refunds and failed transactions, and track commission. Handles any volume.">
-      <PaymentsBody />
-    </AdminShell>
   );
 }

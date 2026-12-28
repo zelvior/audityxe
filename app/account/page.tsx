@@ -311,7 +311,7 @@ function AccountPageInner() {
           )}
           {user.emailVerified && usage?.isAdmin && (
             <Link
-              href="/admin/abuse"
+              href="/admin?section=abuse"
               className="w-full flex items-center justify-center gap-2 py-3 rounded-card glass text-sm font-semibold hover:border-[rgb(var(--color-text-primary)/0.2)] transition mb-3"
             >
               <ShieldCheck size={16} /> Abuse Protection
@@ -320,10 +320,10 @@ function AccountPageInner() {
           {user.emailVerified && usage?.isAdmin && (
             <div className="grid grid-cols-2 gap-2 mb-3">
               {[
-                ["/admin/users", "Users"],
-                ["/admin/payments", "Payments"],
-                ["/admin/content", "Content"],
-                ["/admin/retention", "Data retention"],
+                ["/admin?section=users", "Users"],
+                ["/admin?section=payments", "Payments"],
+                ["/admin?section=content", "Content"],
+                ["/admin?section=retention", "Data retention"],
               ].map(([href, label]) => (
                 <Link key={href} href={href} className="flex items-center justify-center py-2.5 rounded-card glass text-xs font-semibold hover:border-[rgb(var(--color-text-primary)/0.2)] transition">
                   {label}

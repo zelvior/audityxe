@@ -39,7 +39,7 @@ export default function robots(): MetadataRoute.Robots {
   // /api/badge/ and /api/og stay allowed (longest match wins) so badge
   // and OpenGraph preview images embedded elsewhere remain fetchable.
   const allow = ["/", "/api/badge/", "/api/og"];
-  const disallow = ["/api/", "/admin/", "/account", "/payment"];
+  const disallow = ["/api/", "/admin", "/account", "/payment"];
 
   return {
     rules: [

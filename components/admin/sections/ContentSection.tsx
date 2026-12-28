@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { Plus, Search, Trash2, X, Eye, EyeOff, Star } from "lucide-react";
-import AdminShell, { useAdminApi } from "@/components/admin/AdminShell";
+import { useAdminApi } from "@/components/admin/AdminShell";
 import { Badge, Card, Notice, Spinner, TableWrap, btn, btnDanger, btnPrimary, fmtDay, inputCls, td, th, useFlash } from "@/components/admin/ui";
 
 interface Prices { standard: number; pro: number; overridden: { standard: boolean; pro: boolean }; defaults: { standard: number; pro: number } }
@@ -309,17 +309,15 @@ function ListingsCard() {
   );
 }
 
-export default function AdminContentPage() {
+export function ContentBody() {
   return (
-    <AdminShell title="Content management" subtitle="Prices, card payments, site text, categories and showcase listings. Banners are managed on the Banner page.">
-      <div className="space-y-5">
-        <Card title="Banners"><p className="text-xs text-text-secondary">The site-wide announcement banner has its own editor. <Link href="/admin/announcement" className="text-primary hover:underline">Open the banner editor →</Link></p></Card>
-        <PricesCard />
-        <PlansCard />
-        <KelviqCard />
-        <TextCard />
-        <ListingsCard />
-      </div>
-    </AdminShell>
+    <div className="space-y-5">
+      <Card title="Banners"><p className="text-xs text-text-secondary">The site-wide announcement banner has its own editor. <Link href="/admin?section=banner" className="text-primary hover:underline">Open the banner editor →</Link></p></Card>
+      <PricesCard />
+      <PlansCard />
+      <KelviqCard />
+      <TextCard />
+      <ListingsCard />
+    </div>
   );
 }

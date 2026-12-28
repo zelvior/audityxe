@@ -307,30 +307,40 @@ export default function PricingPage() {
 
           <SiteNote id="pricingNote" className="text-center text-sm text-text-secondary mb-6 max-w-2xl mx-auto" />
 
-          {cardEnabled === true && (
-          <div role="radiogroup" aria-label="Payment method" className="max-w-xs mx-auto mb-8 grid grid-cols-2 gap-1 p-1 rounded-card glass text-xs font-semibold">
+          {/* Always visible. When card is paused, the Card option is disabled and says so. */}
+          <div className="mb-8">
+          <div role="radiogroup" aria-label="Payment method" className="max-w-xs mx-auto grid grid-cols-2 gap-1 p-1 rounded-card glass text-xs font-semibold">
             {(
               [
                 { id: "card", label: "Card", Icon: CreditCard },
                 { id: "crypto", label: "Crypto", Icon: Bitcoin },
               ] as const
-            ).map(({ id, label, Icon }) => (
-              <button
-                key={id}
-                type="button"
-                role="radio"
-                aria-checked={method === id}
-                onClick={() => chooseMethod(id)}
-                className={`flex items-center justify-center gap-1.5 py-2 rounded-[10px] transition ${
-                  method === id ? "bg-primary text-white" : "text-text-secondary hover:text-text-primary"
-                }`}
-              >
-                <Icon size={13} /> {label}
-                {id === "card" && <span className="opacity-75 font-normal">(default)</span>}
-              </button>
-            ))}
+            ).map(({ id, label, Icon }) => {
+              const paused = id === "card" && cardEnabled === false;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="radio"
+                  aria-checked={method === id}
+                  aria-disabled={paused || undefined}
+                  disabled={paused}
+                  onClick={() => chooseMethod(id)}
+                  className={`flex items-center justify-center gap-1.5 py-2 rounded-[10px] transition ${
+                    method === id ? "bg-primary text-white" : "text-text-secondary hover:text-text-primary"
+                  } ${paused ? "opacity-50 cursor-not-allowed hover:text-text-secondary" : ""}`}
+                >
+                  <Icon size={13} /> {label}
+                  {id === "card" && !paused && <span className="opacity-75 font-normal">(default)</span>}
+                  {paused && <span className="opacity-75 font-normal">(paused)</span>}
+                </button>
+              );
+            })}
           </div>
+          {cardEnabled === false && (
+            <p className="text-center text-xs text-text-secondary mt-2">Card payments are paused right now. Crypto is available.</p>
           )}
+          </div>
           <div className="grid md:grid-cols-3 gap-5 sm:gap-6">
             {Object.values(PLANS).map((defaultPlan) => {
               const copy = planCopy[defaultPlan.id] ?? { name: defaultPlan.name, tagline: defaultPlan.tagline, features: defaultPlan.features };
