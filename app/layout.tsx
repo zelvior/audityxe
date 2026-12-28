@@ -7,6 +7,7 @@ import ModerationGuard from "@/components/ModerationGuard";
 import AnnouncementBanner from "@/components/AnnouncementBanner";
 import PushGate from "@/components/PushGate";
 import DeviceGuard from "@/components/DeviceGuard";
+import MotionRoot from "@/components/MotionRoot";
 
 const SITE_URL = "https://audityxe.xyz";
 const SITE_NAME = "Audityxe";
@@ -223,6 +224,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           <PushGate />
           <DeviceGuard />
           <AnnouncementBanner />
+          <MotionRoot />
           {children}
         </AuthProvider>
         <Analytics />

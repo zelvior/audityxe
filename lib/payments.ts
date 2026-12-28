@@ -86,7 +86,7 @@ export interface CreditInput {
   /** set when an admin credits a payment by hand */
   manualBy?: string;
   /** which provider took the payment. Defaults to NOWPayments for existing callers. */
-  provider?: "nowpayments" | "kelviq";
+  provider?: "nowpayments";
 }
 
 /** Idempotent: crediting an already-credited payment is a no-op. */

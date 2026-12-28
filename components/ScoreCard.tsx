@@ -6,6 +6,7 @@ import { AuditResult } from "@/lib/types";
 import AuditActionBar from "./AuditActionBar";
 import VectorMetricsVisualizer from "./VectorMetricsVisualizer";
 import CruxFieldData from "./CruxFieldData";
+import CountUp from "./CountUp";
 
 function colorFor(score: number) {
   if (score >= 8) return { bar: "bg-emerald", text: "text-emerald", ring: "rgb(var(--color-emerald))" };
@@ -85,7 +86,9 @@ export default function ScoreCard({
               />
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <span className="font-display font-bold text-2xl sm:text-3xl">{result.overall.toFixed(1)}</span>
+              <span className="font-display font-bold text-2xl sm:text-3xl">
+                  <CountUp value={result.overall} />
+                </span>
               <span className="text-xs text-text-secondary font-mono">/ 10</span>
             </div>
           </div>

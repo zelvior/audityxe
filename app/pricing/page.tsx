@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Check, Mail, Globe, Loader2, ShieldCheck, Bitcoin, RefreshCw, CreditCard } from "lucide-react";
+import { Check, Mail, Globe, Loader2, ShieldCheck, Bitcoin, RefreshCw } from "lucide-react";
 import Header from "@/components/Header";
 import Footer from "@/components/Footer";
 import { useAuth } from "@/context/AuthContext";
@@ -49,26 +49,19 @@ function buildBuyMailto(params: {
 export default function PricingPage() {
   // Prices an admin has changed (Admin → Content → Prices) override the defaults in lib/plans.ts.
   const [livePrices, setLivePrices] = useState<{ standard?: number; pro?: number }>({});
-  // Card can be paused by an admin. null = not known yet. Until the server answers we neither show
-  // the switch nor offer crypto-only, and if the request fails we fail closed to crypto.
-  const [cardEnabled, setCardEnabled] = useState<boolean | null>(null);
-  // Card (Kelviq) is the default. Crypto (NOWPayments) stays one click away, and the choice is remembered.
-  const [payMethod, setPayMethod] = useState<"card" | "crypto">("card");
   // Plan name, tagline, and features as edited in admin. Code defaults are used until the request lands.
   const [planCopy, setPlanCopy] = useState<Partial<Record<PlanId, { name: string; tagline: string; features: string[] }>>>({});
   useEffect(() => {
     fetch("/api/pricing")
       .then((r) => (r.ok ? r.json() : null))
       .then((p) => {
-        if (!p) {
-          setCardEnabled(false);
-          return;
-        }
+        if (!p) return;
         setLivePrices(p);
         if (p.plans) setPlanCopy(p.plans);
-        setCardEnabled(p.cardEnabled === true);
       })
-      .catch(() => setCardEnabled(false));
+      .catch(() => {
+        /* keep the default prices */
+      });
   }, []);
   const priceOf = (id: PlanId) => (id === "standard" ? livePrices.standard : id === "pro" ? livePrices.pro : undefined) ?? PLANS[id].priceUsd;
   const { user, getToken } = useAuth();
@@ -89,26 +82,6 @@ export default function PricingPage() {
   const [cryptoError, setCryptoError] = useState("");
   const [subBusy, setSubBusy] = useState<"standard" | "pro" | null>(null);
   const [subMessage, setSubMessage] = useState("");
-  const [cardBusy, setCardBusy] = useState<"standard" | "pro" | null>(null);
-  useEffect(() => {
-    try {
-      if (window.localStorage.getItem("audityxe:payMethod") === "crypto") setPayMethod("crypto");
-    } catch {
-      /* storage unavailable: keep the default */
-    }
-  }, []);
-  // What the plan cards actually show. Card only when the server confirms it is enabled.
-  const method: "card" | "crypto" = cardEnabled === false ? "crypto" : payMethod;
-  function chooseMethod(next: "card" | "crypto") {
-    if (cardEnabled === false) return;
-    setPayMethod(next);
-    setCryptoError("");
-    try {
-      window.localStorage.setItem("audityxe:payMethod", next);
-    } catch {
-      /* ignore */
-    }
-  }
 
   const refreshStatus = useCallback(async () => {
     if (!user) {
@@ -142,41 +115,6 @@ export default function PricingPage() {
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
   }, [refreshStatus]);
-
-  /** Card checkout through Kelviq. The server prices the plan. We only redirect to the hosted page it returns. */
-  async function handleCardBuy(planId: "standard" | "pro") {
-    if (!user) {
-      router.push(`/register?redirect=/pricing`);
-      return;
-    }
-    setCardBusy(planId);
-    setCryptoError("");
-    try {
-      const token = await getToken();
-      const { ok, status, data, error } = await fetchJson<{ checkoutUrl: string }>("/api/payments/kelviq/checkout", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-        body: JSON.stringify({ plan: planId }),
-      });
-      if (ok && data?.checkoutUrl) {
-        window.location.href = data.checkoutUrl;
-        return;
-      }
-      // No JSON body at all (status 0, or a platform 502/504 page) means the request never reached our route's answer.
-      if (status === 0 || (data === null && status >= 500)) {
-        setCryptoError("Card checkout didn't respond in time. Please try again, or pay with crypto.");
-      } else if (status >= 500) {
-        // Our route answered in JSON, so show its own message (slow, unavailable, or not configured).
-        setCryptoError(error || "Card checkout is temporarily unavailable. Try crypto, or try again shortly.");
-      } else {
-        setCryptoError(error || "Couldn't start card checkout. Try crypto, or try again shortly.");
-      }
-    } catch {
-      setCryptoError("Couldn't start card checkout. Try crypto, or try again shortly.");
-    } finally {
-      setCardBusy(null);
-    }
-  }
 
   async function handleCryptoBuy(planId: "standard" | "pro") {
     if (!user) {
@@ -315,41 +253,7 @@ export default function PricingPage() {
 
           <SiteNote id="pricingNote" className="text-center text-sm text-text-secondary mb-6 max-w-2xl mx-auto" />
 
-          {/* Always visible. When card is paused, the Card option is disabled and says so. */}
-          <div className="mb-8">
-          <div role="radiogroup" aria-label="Payment method" className="max-w-xs mx-auto grid grid-cols-2 gap-1 p-1 rounded-card glass text-xs font-semibold">
-            {(
-              [
-                { id: "card", label: "Card", Icon: CreditCard },
-                { id: "crypto", label: "Crypto", Icon: Bitcoin },
-              ] as const
-            ).map(({ id, label, Icon }) => {
-              const paused = id === "card" && cardEnabled === false;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  role="radio"
-                  aria-checked={method === id}
-                  aria-disabled={paused || undefined}
-                  disabled={paused}
-                  onClick={() => chooseMethod(id)}
-                  className={`flex items-center justify-center gap-1.5 py-2 rounded-[16px] transition ${
-                    method === id ? "bg-primary text-white" : "text-text-secondary hover:text-text-primary"
-                  } ${paused ? "opacity-50 cursor-not-allowed hover:text-text-secondary" : ""}`}
-                >
-                  <Icon size={13} /> {label}
-                  {id === "card" && !paused && <span className="opacity-75 font-normal">(default)</span>}
-                  {paused && <span className="opacity-75 font-normal">(paused)</span>}
-                </button>
-              );
-            })}
-          </div>
-          {cardEnabled === false && (
-            <p className="text-center text-xs text-text-secondary mt-2">Card payments are paused right now. Crypto is available.</p>
-          )}
-          </div>
-          <div className="grid md:grid-cols-3 gap-5 sm:gap-6">
+          <div className="stagger grid md:grid-cols-3 gap-5 sm:gap-6">
             {Object.values(PLANS).map((defaultPlan) => {
               const copy = planCopy[defaultPlan.id] ?? { name: defaultPlan.name, tagline: defaultPlan.tagline, features: defaultPlan.features };
               const plan = { ...defaultPlan, name: copy.name, tagline: copy.tagline, features: copy.features };
@@ -411,36 +315,18 @@ export default function PricingPage() {
                     </Link>
                   ) : (
                     <div className="space-y-2">
-                      {method === "card" ? (
-                        <>
-                          <button
-                            onClick={() => handleCardBuy(plan.id as "standard" | "pro")}
-                            disabled={cardBusy !== null || cryptoBusy !== null || subBusy !== null}
-                            className="w-full flex items-center justify-center gap-2 py-3 rounded-card bg-primary text-white font-semibold text-sm hover:brightness-110 transition disabled:opacity-60"
-                          >
-                            {cardBusy === plan.id ? <Loader2 size={15} className="animate-spin" /> : <CreditCard size={15} />}
-                            {user ? "Pay by card" : "Sign in to buy"}
-                          </button>
-                          <button
-                            onClick={() => chooseMethod("crypto")}
-                            className="w-full text-center text-xs font-semibold text-primary hover:underline py-1"
-                          >
-                            Pay with crypto instead
-                          </button>
-                        </>
-                      ) : (
-                        <>
+                      {/* Von Restorff: the recommended plan is the only filled button. The rest are outlined. */}
                       <button
                         onClick={() => handleCryptoBuy(plan.id as "standard" | "pro")}
                         disabled={cryptoBusy !== null || subBusy !== null}
-                        className="w-full flex items-center justify-center gap-2 py-3 rounded-card bg-primary text-white font-semibold text-sm hover:brightness-110 transition disabled:opacity-60"
+                        className={`w-full flex items-center justify-center gap-2 py-3 rounded-card font-semibold text-sm transition disabled:opacity-60 ${
+                          plan.id === "standard"
+                            ? "bg-primary text-white hover:brightness-110"
+                            : "border border-primary/40 text-primary hover:bg-primary/5"
+                        }`}
                       >
-                        {cryptoBusy === plan.id ? (
-                          <Loader2 size={15} className="animate-spin" />
-                        ) : (
-                          <Bitcoin size={15} />
-                        )}
-                        {user ? `Pay with crypto` : "Sign in to buy"}
+                        {cryptoBusy === plan.id ? <Loader2 size={15} className="animate-spin" /> : <Bitcoin size={15} />}
+                        {user ? "Pay with crypto" : "Sign in to buy"}
                       </button>
                       {user && (plan.id === "standard" || plan.id === "pro") && (
                         <button
@@ -451,8 +337,6 @@ export default function PricingPage() {
                           {subBusy === plan.id ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
                           Or auto-renew monthly by email
                         </button>
-                      )}
-                        </>
                       )}
                       <button
                         onClick={() => handleBuy(plan.id as "standard" | "pro")}
@@ -476,8 +360,7 @@ export default function PricingPage() {
           )}
 
           <p className="max-w-2xl mx-auto mt-6 text-xs text-text-secondary text-center">
-            Card payments are processed by Kelviq, our merchant of record. Crypto payments are processed
-            by NOWPayments. Plans are paid per period and don&apos;t auto-renew. See the{" "}
+            Payments are processed by NOWPayments. Plans are paid per period and don&apos;t auto-renew. See the{" "}
             <Link href="/refund-policy" className="text-primary hover:underline">
               Refund Policy
             </Link>{" "}

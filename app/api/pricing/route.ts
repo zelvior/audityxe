@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 import { getEffectivePrices } from "@/lib/site-config";
-import { getKelviqRuntime } from "@/lib/kelviq-settings";
 import { getPlanCatalog } from "@/lib/plan-catalog";
 
 export const runtime = "nodejs";
@@ -8,11 +7,11 @@ export const runtime = "nodejs";
 // Cache-Control header below lets the CDN absorb the traffic.
 export const dynamic = "force-dynamic";
 
-/** Public: current prices, plan copy (admin-edited or default), and whether card checkout is offered. */
+/** Public: current prices and plan copy (admin-edited or default). */
 export async function GET() {
-  const [p, kq, plans] = await Promise.all([getEffectivePrices(), getKelviqRuntime(), getPlanCatalog()]);
+  const [p, plans] = await Promise.all([getEffectivePrices(), getPlanCatalog()]);
   return NextResponse.json(
-    { standard: p.standard, pro: p.pro, cardEnabled: kq.cardEnabled, plans },
+    { standard: p.standard, pro: p.pro, plans },
     { headers: { "Cache-Control": "public, s-maxage=60, stale-while-revalidate=300" } }
   );
 }
