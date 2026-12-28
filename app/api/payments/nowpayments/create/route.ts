@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, AuthError } from "@/lib/auth-server";
 import { createInvoice, nowPaymentsConfigError } from "@/lib/nowpayments";
 import { getEffectivePrices } from "@/lib/site-config";
-import { SITE_URL } from "@/lib/seo";
+import { paymentSiteUrl } from "@/lib/payment-site-url";
 import { enforceAbuseControls, denyResponse } from "@/lib/abuse/enforce";
 
 export const runtime = "nodejs";
@@ -28,7 +28,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Unknown plan." }, { status: 400 });
     }
 
-    const invoice = await createInvoice({ plan, uid: identity.uid, siteUrl: SITE_URL });
+    const invoice = await createInvoice({ plan, uid: identity.uid, siteUrl: paymentSiteUrl(req) });
     return NextResponse.json({ invoiceUrl: invoice.invoiceUrl, amountUsd: (await getEffectivePrices())[plan] });
   } catch (err) {
     if (err instanceof AuthError) {

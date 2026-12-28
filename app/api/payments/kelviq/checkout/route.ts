@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuth, AuthError } from "@/lib/auth-server";
 import { createKelviqCheckout, ensureKelviqCustomer, kelviqConfigError, PaidPlan } from "@/lib/kelviq";
 import { getKelviqRuntime } from "@/lib/kelviq-settings";
-import { SITE_URL } from "@/lib/seo";
+import { paymentSiteUrl } from "@/lib/payment-site-url";
 import { enforceAbuseControls, denyResponse } from "@/lib/abuse/enforce";
 
 export const runtime = "nodejs";
@@ -53,7 +53,7 @@ export async function POST(req: NextRequest) {
       planIdentifier,
       uid: identity.uid,
       email: identity.email,
-      siteUrl: SITE_URL,
+      siteUrl: paymentSiteUrl(req),
     });
     return NextResponse.json({ checkoutUrl });
   } catch (err) {
