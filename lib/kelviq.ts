@@ -52,7 +52,8 @@ async function kelviqFetch(
       ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
     },
     body: body !== undefined ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(10_000),
+    // Short per-call timeout. Checkout makes up to three calls and must answer inside the route budget.
+    signal: AbortSignal.timeout(7_000),
     redirect: "error",
   });
 }

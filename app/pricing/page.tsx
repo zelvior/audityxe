@@ -153,7 +153,7 @@ export default function PricingPage() {
     setCryptoError("");
     try {
       const token = await getToken();
-      const { ok, data, error } = await fetchJson<{ checkoutUrl: string }>("/api/payments/kelviq/checkout", {
+      const { ok, status, data, error } = await fetchJson<{ checkoutUrl: string }>("/api/payments/kelviq/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
         body: JSON.stringify({ plan: planId }),
@@ -162,7 +162,12 @@ export default function PricingPage() {
         window.location.href = data.checkoutUrl;
         return;
       }
-      setCryptoError(error || "Couldn't start card checkout. Try crypto, or try again shortly.");
+      // A gateway or timeout answer (502/504) isn't JSON from our route. Say what to do next.
+      if (status === 0 || status >= 500) {
+        setCryptoError("Card checkout didn't respond in time. Please try again, or pay with crypto.");
+      } else {
+        setCryptoError(error || "Couldn't start card checkout. Try crypto, or try again shortly.");
+      }
     } catch {
       setCryptoError("Couldn't start card checkout. Try crypto, or try again shortly.");
     } finally {
