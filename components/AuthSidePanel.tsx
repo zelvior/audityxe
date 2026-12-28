@@ -87,7 +87,7 @@ export default function AuthSidePanel() {
 
       {/* central "audit report" card */}
       <motion.div
-        className="relative glass rounded-card p-6 w-[260px]"
+        className="relative glass rounded-card p-6 w-full max-w-[260px]"
         initial={{ opacity: 0, y: 24, scale: 0.94 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={{ duration: 0.6, ease: "easeOut" }}

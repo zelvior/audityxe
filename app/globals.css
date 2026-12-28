@@ -444,20 +444,6 @@ html.motion-ready [data-reveal]:not([data-revealed]) {
   }
 }
 
-/* Scroll progress: a 2px bar across the top. MotionRoot sets --scroll from 0 to 1. */
-.scroll-progress {
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 2px;
-  z-index: 60;
-  pointer-events: none;
-  background: rgb(var(--color-primary));
-  transform-origin: 0 50%;
-  transform: scaleX(var(--scroll, 0));
-}
-
 /* Magnetic primary buttons move with the individual `translate` property, which stacks with the
    press squash and any hover transform instead of replacing them. */
 
@@ -469,3 +455,96 @@ html.motion-ready [data-reveal]:not([data-revealed]) {
     opacity: 1;
   }
 }
+
+/* ==========================================================================
+   Responsive base: phones (<640px), tablets (640px to 1023px), desktops
+   Mobile rules come first, so tablet and desktop only override what they need.
+   ========================================================================== */
+
+/* Long URLs, hashes and code can't push cards wider than the screen. */
+body {
+  overflow-x: clip;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+main p,
+main li,
+main h1,
+main h2,
+main h3,
+main td,
+main dd {
+  overflow-wrap: anywhere;
+}
+img,
+video,
+iframe {
+  max-width: 100%;
+}
+
+/* Notches and rounded screen corners. Left and right insets apply in landscape. */
+body {
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+/* Phones: text is too small at 9 to 10px. Bump the tiniest labels to 11px. */
+@media (max-width: 639px) {
+  .text-\[9px\],
+  .text-\[10px\] {
+    font-size: 11px;
+    line-height: 1.4;
+  }
+  /* Inputs under 16px make iOS zoom the page on focus. */
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+  /* Glass cards get slightly tighter corners on small screens. */
+  .glass {
+    border-radius: 16px;
+  }
+}
+
+/* Touch screens (phones and tablets): form controls get the 44px target. */
+@media (pointer: coarse) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    min-height: 44px;
+  }
+  button,
+  [role="button"],
+  a[href] {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  /* Inline text links are exempt, so running text doesn't turn into big buttons. */
+  p a[href],
+  li a[href] {
+    min-height: 0;
+    min-width: 0;
+  }
+}
+
+/* Tablets (portrait and landscape): panels use the middle of the screen, not all of it. */
+@media (min-width: 640px) and (max-width: 1023px) {
+  main section > .max-w-4xl,
+  main section > .max-w-3xl {
+    padding-left: 1.5rem;
+    padding-right: 1.5rem;
+  }
+  .glass {
+    backdrop-filter: blur(14px);
+  }
+}
+
+/* Short landscape phones: sticky or fixed UI should not cover the whole screen. */
+@media (max-height: 500px) and (orientation: landscape) {
+  .sheet-panel {
+    max-height: 90vh;
+    overflow-y: auto;
+  }
+}
+
