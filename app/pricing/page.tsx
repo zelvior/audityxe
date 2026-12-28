@@ -162,9 +162,12 @@ export default function PricingPage() {
         window.location.href = data.checkoutUrl;
         return;
       }
-      // A gateway or timeout answer (502/504) isn't JSON from our route. Say what to do next.
-      if (status === 0 || status >= 500) {
+      // No JSON body at all (status 0, or a platform 502/504 page) means the request never reached our route's answer.
+      if (status === 0 || (data === null && status >= 500)) {
         setCryptoError("Card checkout didn't respond in time. Please try again, or pay with crypto.");
+      } else if (status >= 500) {
+        // Our route answered in JSON, so show its own message (slow, unavailable, or not configured).
+        setCryptoError(error || "Card checkout is temporarily unavailable. Try crypto, or try again shortly.");
       } else {
         setCryptoError(error || "Couldn't start card checkout. Try crypto, or try again shortly.");
       }

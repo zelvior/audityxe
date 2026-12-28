@@ -3,7 +3,7 @@ import { requireAuth, AuthError } from "@/lib/auth-server";
 import { createKelviqCheckout, ensureKelviqCustomer, kelviqConfigError, PaidPlan } from "@/lib/kelviq";
 import { getKelviqRuntime } from "@/lib/kelviq-settings";
 import { paymentSiteUrl } from "@/lib/payment-site-url";
-import { withDeadline } from "@/lib/deadline";
+import { withDeadline, DEADLINE_MESSAGE } from "@/lib/deadline";
 import { enforceAbuseControls, denyResponse } from "@/lib/abuse/enforce";
 
 export const runtime = "nodejs";
@@ -16,7 +16,6 @@ const SLOW = "Card checkout is taking longer than expected. Please try again, or
 // and the browser gets a non-JSON 502/504. This budget covers every step, not just the Kelviq calls,
 // so the route always answers in JSON first.
 const REQUEST_BUDGET_MS = 22_000;
-const DEADLINE = "checkout deadline exceeded";
 
 /**
  * Card checkout through Kelviq. The plan and price are chosen server-side. The client sends only
@@ -25,7 +24,7 @@ const DEADLINE = "checkout deadline exceeded";
 export async function POST(req: NextRequest) {
   const started = Date.now();
   try {
-    return await withDeadline(checkout(req, started), REQUEST_BUDGET_MS, DEADLINE);
+    return await withDeadline(checkout(req, started), REQUEST_BUDGET_MS, DEADLINE_MESSAGE);
   } catch (err) {
     if (err instanceof AuthError) {
       return NextResponse.json({ error: "Sign in to upgrade." }, { status: 401 });
@@ -33,7 +32,7 @@ export async function POST(req: NextRequest) {
     // Operator detail goes to the logs only. It never reaches the browser.
     const message = err instanceof Error ? err.message : String(err);
     console.error(`[kelviq/checkout] failed after ${Date.now() - started}ms:`, message);
-    if (message === DEADLINE) {
+    if (message === DEADLINE_MESSAGE) {
       return NextResponse.json({ error: SLOW }, { status: 504 });
     }
     return NextResponse.json({ error: UNAVAILABLE }, { status: 502 });
@@ -80,7 +79,9 @@ async function checkout(req: NextRequest, started: number): Promise<NextResponse
   const siteUrl = paymentSiteUrl(req);
   const uid = identity.uid;
   const email: string = identity.email;
-  await ensureKelviqCustomer({ uid, email });
+  // Leave 1s of headroom so the Kelviq calls stop before the route deadline fires.
+  const deadlineAt = started + REQUEST_BUDGET_MS - 1_000;
+  await ensureKelviqCustomer({ uid, email, deadlineAt });
   step("kelviq-customer");
   const checkoutUrl = await createKelviqCheckout({
     plan: plan as PaidPlan,
@@ -88,6 +89,7 @@ async function checkout(req: NextRequest, started: number): Promise<NextResponse
     uid,
     email,
     siteUrl,
+    deadlineAt,
   });
   step("kelviq-checkout");
   return NextResponse.json({ checkoutUrl });
