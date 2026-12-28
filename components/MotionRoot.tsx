@@ -10,9 +10,8 @@ import { magneticOffset } from "@/lib/motion";
  *   interrupts the one before it.
  * - Reveal on scroll: sections fade up as they enter the viewport. Content is only hidden once
  *   this script runs, so pages without JavaScript still show everything.
- * - Scroll progress: a thin bar at the top shows how far down the page you are.
  * - Magnetic primary buttons and a cursor spotlight on glass cards. Mouse and trackpad only.
- * Motion is skipped for users who prefer reduced motion. The progress bar is not motion, so it stays.
+ * Motion is skipped for users who prefer reduced motion.
  */
 const PRESS_TARGET = 'button, a[href], [role="button"]';
 const MAGNET_TARGET = "a.bg-primary, button.bg-primary";
@@ -31,7 +30,6 @@ export default function MotionRoot() {
       cleanups.push(setupPress());
       cleanups.push(setupReveal());
     }
-    cleanups.push(setupProgress());
     if (fine && !reduced) {
       cleanups.push(setupMagnet());
     }
@@ -41,7 +39,7 @@ export default function MotionRoot() {
     return () => cleanups.forEach((fn) => fn());
   }, [pathname]);
 
-  return <div aria-hidden="true" className="scroll-progress" />;
+  return null;
 }
 
 function closestTarget(target: EventTarget | null, selector: string): HTMLElement | null {
@@ -139,28 +137,6 @@ function setupReveal(): () => void {
   };
 }
 
-function setupProgress(): () => void {
-  const root = document.documentElement;
-  let frame = 0;
-  const update = () => {
-    frame = 0;
-    const max = root.scrollHeight - window.innerHeight;
-    const value = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
-    root.style.setProperty("--scroll", value.toFixed(4));
-  };
-  const onScroll = () => {
-    if (!frame) frame = requestAnimationFrame(update);
-  };
-  window.addEventListener("scroll", onScroll, { passive: true });
-  window.addEventListener("resize", onScroll);
-  update();
-  return () => {
-    window.removeEventListener("scroll", onScroll);
-    window.removeEventListener("resize", onScroll);
-    if (frame) cancelAnimationFrame(frame);
-    root.style.removeProperty("--scroll");
-  };
-}
 
 function setupMagnet(): () => void {
   let current: HTMLElement | null = null;

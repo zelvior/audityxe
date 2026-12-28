@@ -7,8 +7,9 @@ compatibility_date = "2024-09-25"
 # Vercel's Hobby plan (cron capped at once/day) — this is the whole
 # reason this cleanup moved off Vercel Cron. Adjust freely; even
 # hourly is well within the free tier for a job this cheap.
+# 08:00 UTC daily (0 8 * * *) runs the site-monitoring job, which calls the Next.js app.
 [triggers]
-crons = ["0 */4 * * *"]
+crons = ["0 */4 * * *", "0 8 * * *"]
 
 # Secrets (never put these in this file — set them with `wrangler secret
 # put <NAME>`, see README.md in this folder):
@@ -16,3 +17,6 @@ crons = ["0 */4 * * *"]
 #   GOOGLE_CLIENT_EMAIL
 #   GOOGLE_PRIVATE_KEY
 #   CLEANUP_SHARED_SECRET
+#   CRON_SECRET          (same value as the Vercel project's CRON_SECRET; authorizes the monitoring call)
+#   APP_ORIGIN           (the public https origin of the Next.js app, e.g. your production URL;
+#                         no default in code, so set it with `wrangler secret put APP_ORIGIN`)

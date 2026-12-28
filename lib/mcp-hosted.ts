@@ -82,7 +82,7 @@ export function createHostedMcpServer(now: () => Date = () => new Date()): McpSe
         location: setup.location,
         steps: setup.steps,
         snippet: setup.snippet,
-        fallback: { note: "Use this before the npm package is published.", steps: SOURCE_STEPS },
+        fallback: { note: "Use this when you want to run the server from a clone of the repository.", steps: SOURCE_STEPS },
         config: LOCAL_CONFIG,
         hosted: { url: MCP_HOSTED_URL, steps: HOSTED_STEPS },
       });

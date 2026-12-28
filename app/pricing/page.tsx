@@ -253,8 +253,8 @@ export default function PricingPage() {
 
           <SiteNote id="pricingNote" className="text-center text-sm text-text-secondary mb-6 max-w-2xl mx-auto" />
 
-          <div className="stagger grid md:grid-cols-3 gap-5 sm:gap-6">
-            {Object.values(PLANS).map((defaultPlan) => {
+          <div className="stagger grid md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
+            {Object.values(PLANS).map((defaultPlan, index, all) => {
               const copy = planCopy[defaultPlan.id] ?? { name: defaultPlan.name, tagline: defaultPlan.tagline, features: defaultPlan.features };
               const plan = { ...defaultPlan, name: copy.name, tagline: copy.tagline, features: copy.features };
               const usdPrice = priceOf(plan.id as PlanId);
@@ -266,7 +266,10 @@ export default function PricingPage() {
                   key={plan.id}
                   className={`glass rounded-card p-6 sm:p-7 flex flex-col relative ${
                     plan.id === "standard" ? "border-primary/50" : ""
-                  } ${isCurrentPlan ? "ring-2 ring-emerald/50" : ""}`}
+                  } ${isCurrentPlan ? "ring-2 ring-emerald/50" : ""} ${
+                    // On tablets the odd third plan spans both columns, so the grid has no gap.
+                    index === all.length - 1 && all.length % 2 === 1 ? "md:col-span-2 lg:col-span-1" : ""
+                  }`}
                 >
                   {isCurrentPlan ? (
                     <span className="self-start text-[10px] font-mono px-2.5 py-1 rounded-full bg-emerald/20 text-emerald mb-3">

@@ -45,7 +45,7 @@ export default function NotificationEnabler({ onSatisfied }: { onSatisfied: (sat
   if (status === "ready") {
     return (
       <p className="inline-flex items-center gap-2 text-sm font-semibold text-emerald">
-        <Check size={16} /> Notifications are on — you'll be alerted every time an audit completes.
+        <Check size={16} /> Notifications are on — you'll be alerted when an audit completes or a monitored site's score drops.
       </p>
     );
   }

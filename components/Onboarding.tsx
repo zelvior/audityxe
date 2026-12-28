@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { X, Zap, ShieldCheck, Layers, ArrowRight, Play, Bell } from "lucide-react";
 import NotificationEnabler from "@/components/NotificationEnabler";
+import BottomSheet from "@/components/BottomSheet";
 
 const STORAGE_KEY = "audityxe:onboarding-completed";
 
@@ -47,8 +48,8 @@ export default function Onboarding() {
   const isLastStep = step === STEPS.length - 1;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm">
-      <div className="relative w-full max-w-lg mx-4 glass rounded-2xl p-6 sm:p-8">
+    <BottomSheet open onClose={isLastStep ? complete : skip} label="Welcome to Audityxe" centerOnDesktop>
+      <div className="relative p-6 sm:p-8">
         {/* Close button — skips ahead, or dismisses onboarding on the last step */}
         <button
           onClick={isLastStep ? complete : skip}
@@ -143,6 +144,6 @@ export default function Onboarding() {
           </button>
         </div>
       </div>
-    </div>
+    </BottomSheet>
   );
 }

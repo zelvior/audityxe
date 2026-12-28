@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, Loader2, X } from "lucide-react";
+import BottomSheet from "@/components/BottomSheet";
 
 export const inputCls =
   "w-full rounded-card bg-[rgb(var(--color-text-primary)/0.045)] border border-border px-3 py-2 text-sm focus:outline-none focus:border-primary/50 disabled:opacity-50";
@@ -89,14 +90,9 @@ export function useFlash(ms = 4000): [{ kind: "error" | "success"; text: string 
 }
 
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; wide?: boolean }) {
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
   return (
-    <div className="fixed inset-0 z-[80] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-0 sm:p-4" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div role="dialog" aria-modal="true" aria-label={title} className={`glass w-full ${wide ? "sm:max-w-2xl" : "sm:max-w-md"} max-h-[90vh] overflow-y-auto rounded-t-card sm:rounded-card p-5`}>
+    <BottomSheet open onClose={onClose} label={title} centerOnDesktop wide={wide}>
+      <div className="px-5 pb-5">
         <div className="flex items-center justify-between mb-4">
           <h3 className="font-display font-semibold">{title}</h3>
           <button onClick={onClose} aria-label="Close" className="text-text-secondary hover:text-text-primary">
@@ -105,7 +101,7 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
         </div>
         {children}
       </div>
-    </div>
+    </BottomSheet>
   );
 }
 

@@ -16,11 +16,17 @@ export default function BottomSheet({
   onClose,
   label,
   children,
+  centerOnDesktop = false,
+  wide = false,
 }: {
   open: boolean;
   onClose: () => void;
   label: string;
   children: ReactNode;
+  /** On sm and up, center the panel as a dialog instead of a bottom sheet. Swipe still works on touch. */
+  centerOnDesktop?: boolean;
+  /** Wider panel on sm and up. */
+  wide?: boolean;
 }) {
   const [mounted, setMounted] = useState(false);
   const [visible, setVisible] = useState(false);
@@ -91,7 +97,7 @@ export default function BottomSheet({
   const fade = dragging ? Math.max(0, 1 - Math.max(0, dragY) / 400) : 1;
 
   return createPortal(
-    <div className="fixed inset-0 z-50">
+    <div className={`fixed inset-0 z-50 flex items-end justify-center ${centerOnDesktop ? "sm:items-center sm:p-4" : ""}`}>
       <div
         aria-hidden="true"
         onClick={onClose}
@@ -107,7 +113,7 @@ export default function BottomSheet({
         aria-modal="true"
         aria-label={label}
         tabIndex={-1}
-        className="sheet-panel absolute inset-x-0 bottom-0 mx-auto max-w-md glass rounded-card rounded-b-none outline-none pb-[max(1rem,env(safe-area-inset-bottom))]"
+        className={`sheet-panel relative w-full ${wide ? "max-w-2xl" : "max-w-md"} max-h-[90dvh] overflow-y-auto glass rounded-card rounded-b-none outline-none pb-[max(1rem,env(safe-area-inset-bottom))] ${centerOnDesktop ? "sm:rounded-card sm:pb-4" : ""}`}
         style={{
           transform: visible ? `translateY(${dragY ?? 0}px)` : "translateY(105%)",
           transition: dragging

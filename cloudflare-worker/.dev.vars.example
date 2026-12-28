@@ -22,3 +22,8 @@ FIREBASE_PROJECT_ID=your-project-id
 GOOGLE_CLIENT_EMAIL=your-service-account@your-project.iam.gserviceaccount.com
 GOOGLE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\nMII...\n-----END PRIVATE KEY-----\n"
 CLEANUP_SHARED_SECRET=replace-with-a-long-random-string
+
+# Site monitoring (08:00 UTC job). CRON_SECRET must match the Next.js app's CRON_SECRET.
+# APP_ORIGIN is the app's public https origin, with no trailing slash.
+CRON_SECRET=replace-with-the-same-value-as-the-app-CRON_SECRET
+APP_ORIGIN=https://your-app-origin.example
