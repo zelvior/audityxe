@@ -326,7 +326,7 @@ export default function PricingPage() {
                   aria-disabled={paused || undefined}
                   disabled={paused}
                   onClick={() => chooseMethod(id)}
-                  className={`flex items-center justify-center gap-1.5 py-2 rounded-[10px] transition ${
+                  className={`flex items-center justify-center gap-1.5 py-2 rounded-[16px] transition ${
                     method === id ? "bg-primary text-white" : "text-text-secondary hover:text-text-primary"
                   } ${paused ? "opacity-50 cursor-not-allowed hover:text-text-secondary" : ""}`}
                 >

@@ -60,6 +60,15 @@ export async function PUT(req: NextRequest) {
       await logAdminAction(actor, "plans_update", null, Object.keys(body.plans || {}).join(",").slice(0, 200));
     }
     if (body?.kelviq !== undefined) {
+      // Card can't be switched on until the server has its Kelviq keys. Otherwise pricing would
+      // offer card and every checkout would fail.
+      const keysOk = kelviqConfigError() === null && !!process.env.KELVIQ_WEBHOOK_SECRET;
+      if (body.kelviq?.cardEnabled === true && !keysOk) {
+        return NextResponse.json(
+          { error: "Set KELVIQ_SERVER_API_KEY and KELVIQ_WEBHOOK_SECRET in Vercel before turning card on." },
+          { status: 400 }
+        );
+      }
       const r = await saveKelviqSettings(db, body.kelviq || {}, actor);
       if (!r.ok) return NextResponse.json({ error: r.error }, { status: 400 });
       out.kelviq = r.settings;
