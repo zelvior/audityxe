@@ -5,6 +5,7 @@ import { motion } from "framer-motion";
 import { Check, TrendingUp, Sparkles } from "lucide-react";
 import { AuditResult, FixItem } from "@/lib/types";
 import { buildAiFixPrompt, estimateFixScoreGain } from "@/lib/ai-fix-prompt";
+import { prioritizeFixes } from "@/lib/fix-priority";
 
 export function cleanSnippetForCopy(snippet: string): string {
   const lines = snippet.split("\n");
@@ -123,6 +124,36 @@ export default function DiffFixes({
                 : "Copy Audit Summary Prompt"}
           </button>
         </div>
+
+        {remainingFixes.length > 0 && (
+          <div className="glass rounded-card p-4 mb-5" aria-labelledby="fix-first-heading">
+            <h3 id="fix-first-heading" className="font-display font-semibold text-base mb-1">
+              Fix these first
+            </h3>
+            <p className="text-xs text-text-secondary mb-3">
+              Ordered by the weakest area of your score. Start at the top.
+            </p>
+            <ol className="space-y-2">
+              {prioritizeFixes(remainingFixes, result.categories || [], 3).map((row, i) => (
+                <li key={row.fix.id} className="flex gap-3 items-start">
+                  <span className="shrink-0 w-6 h-6 rounded-full bg-primary/15 text-primary font-mono text-xs font-bold inline-flex items-center justify-center">
+                    {i + 1}
+                  </span>
+                  <div className="min-w-0">
+                    <p className="text-sm font-semibold">
+                      {row.fix.target}
+                      <span className="ml-2 text-[11px] font-mono text-text-secondary">
+                        {row.categoryLabel}
+                        {row.categoryScore != null ? ` · ${row.categoryScore.toFixed(1)}/10` : ""}
+                      </span>
+                    </p>
+                    <p className="text-xs text-text-secondary">{row.fix.problem}</p>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </div>
+        )}
 
         {/* Interactive Fix Checklist & Estimated Impact Bar */}
         <div className="glass rounded-card p-4 mb-5">

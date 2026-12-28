@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Copy, Check, Download, FileText, Share2, Mail, Sparkles, Link2, RefreshCw } from "lucide-react";
+import { Copy, Check, Download, FileText, Share2, Mail, Sparkles, Link2, RefreshCw, Image as ImageIcon, Bell } from "lucide-react";
+import Link from "next/link";
 import { AuditResult } from "@/lib/types";
 import { buildAuditExportPayload } from "@/lib/export-payload";
 import { buildAiFixPrompt } from "@/lib/ai-fix-prompt";
@@ -25,6 +26,7 @@ export default function AuditActionBar({
   const [copied, setCopied] = useState(false);
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
+  const [cardLoading, setCardLoading] = useState(false);
   const [emailOpened, setEmailOpened] = useState(false);
   const [pdfLoading, setPdfLoading] = useState(false);
 
@@ -97,6 +99,34 @@ export default function AuditActionBar({
       generateAuditPdf(result);
     } finally {
       setPdfLoading(false);
+    }
+  }
+
+  async function handleDownloadScoreCard() {
+    if (cardLoading) return;
+    setCardLoading(true);
+    try {
+      const params = new URLSearchParams({ u: result.url, s: result.overall.toFixed(1), v: result.verdict });
+      if (result.securityGrade) params.set("g", result.securityGrade);
+      const res = await fetch(`/api/og?${params.toString()}`);
+      if (!res.ok) throw new Error("Score card unavailable");
+      const blob = await res.blob();
+      const host = (() => {
+        try {
+          return new URL(result.url.startsWith("http") ? result.url : `https://${result.url}`).hostname;
+        } catch {
+          return "site";
+        }
+      })();
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `audityxe-score-${host}.png`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch {
+      /* the button simply stays available to retry */
+    } finally {
+      setCardLoading(false);
     }
   }
 
@@ -186,6 +216,26 @@ export default function AuditActionBar({
       >
         <Download size={13} /> JSON
       </button>
+
+      <button
+        type="button"
+        onClick={handleDownloadScoreCard}
+        disabled={cardLoading}
+        title="Download a shareable score card image"
+        className="inline-flex items-center gap-1.5 text-xs font-mono px-3 py-1.5 rounded-lg bg-surface2 border border-border hover:border-primary/50 hover:text-primary disabled:opacity-50 transition"
+      >
+        <ImageIcon size={13} /> {cardLoading ? "Card…" : "Score card"}
+      </button>
+
+      {!isSharedView && (
+        <Link
+          href={`/monitor?url=${encodeURIComponent(result.url)}`}
+          title="Re-audit this site every day and get alerted when its score drops"
+          className="inline-flex items-center gap-1.5 text-xs font-mono px-3 py-1.5 rounded-lg bg-surface2 border border-border hover:border-primary/50 hover:text-primary transition"
+        >
+          <Bell size={13} /> Monitor
+        </Link>
+      )}
 
       <button
         type="button"

@@ -121,7 +121,7 @@ export const CLIENT_SETUPS: ClientSetup[] = [
   },
 ];
 
-/** Steps that work today, before the npm package is published. */
+/** Steps that work from a clone of the repository, without installing a published package. */
 export const SOURCE_STEPS: string[] = [
   "Clone the repository: git clone https://github.com/zelvior/audityxe.git",
   "Install the CLI engine and the MCP server: cd audityxe/cli && npm ci && cd ../mcp && npm ci && npm run build",

@@ -130,7 +130,7 @@ export default function McpPage() {
 
       <section aria-labelledby="source" className="mb-10">
         <h2 id="source" className="font-display font-semibold text-xl mb-3">
-          Run from source (works before the npm package is published)
+          Run from source (no published package needed)
         </h2>
         <ol className="list-decimal pl-5 space-y-1 text-sm text-text-secondary mb-3">
           {SOURCE_STEPS.map((s) => (

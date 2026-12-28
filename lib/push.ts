@@ -119,17 +119,9 @@ export interface AuditPushInput {
  * never take down the audit it's reporting on. */
 export async function sendAuditPush(uid: string | null | undefined, input: AuditPushInput): Promise<void> {
   if (!uid || !ensureConfigured()) return;
-  try {
-    const db = adminDb();
-    const ref = db.collection(SUBS_COLLECTION).doc(uid);
-    const snap = await ref.get();
-    if (!snap.exists) return;
-    const subs = (snap.data() as SubsDoc).subscriptions ?? {};
-    const entries = Object.entries(subs);
-    if (entries.length === 0) return;
-
+  {
     const url = input.jobId && input.token ? `/?job=${encodeURIComponent(input.jobId)}&token=${encodeURIComponent(input.token)}` : "/";
-    const payload = JSON.stringify({
+    await sendPayloadToAccount(uid, {
       title: input.ok ? "Your Audityxe audit is ready" : "Your Audityxe audit hit a problem",
       body: input.ok
         ? input.score != null
@@ -139,6 +131,28 @@ export async function sendAuditPush(uid: string | null | undefined, input: Audit
       tag: `audit-${input.jobId || Date.now()}`,
       url,
     });
+  }
+}
+
+export interface PushPayload {
+  title: string;
+  body: string;
+  tag: string;
+  url: string;
+}
+
+/** Sends a notification to every device the account has enabled. Never throws. */
+export async function sendPayloadToAccount(uid: string, message: PushPayload): Promise<void> {
+  if (!uid || !ensureConfigured()) return;
+  try {
+    const db = adminDb();
+    const ref = db.collection(SUBS_COLLECTION).doc(uid);
+    const snap = await ref.get();
+    if (!snap.exists) return;
+    const subs = (snap.data() as SubsDoc).subscriptions ?? {};
+    const entries = Object.entries(subs);
+    if (entries.length === 0) return;
+    const payload = JSON.stringify(message);
 
     const dead: string[] = [];
     await Promise.all(
@@ -159,7 +173,7 @@ export async function sendAuditPush(uid: string | null | undefined, input: Audit
       await ref.update(update).catch(() => {});
     }
   } catch (err) {
-    console.error("[push] sendAuditPush failed:", err);
+    console.error("[push] sendPayloadToAccount failed:", err);
   }
 }
 
