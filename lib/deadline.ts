@@ -9,3 +9,6 @@ export function withDeadline<T>(work: Promise<T>, ms: number, message = "deadlin
   });
   return Promise.race([work, deadline]).finally(() => clearTimeout(timer));
 }
+
+/** Message used when a checkout step runs out of time. Routes map it to a 504 with a "slow" message. */
+export const DEADLINE_MESSAGE = "checkout deadline exceeded";

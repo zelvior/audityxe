@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { DEADLINE_MESSAGE } from "./deadline";
 
 // Kelviq is the card-payment provider (merchant of record). NOWPayments stays the crypto
 // provider. A Kelviq purchase grants the same 30-day plan period as a crypto invoice, so both
@@ -36,26 +37,47 @@ export function paidPlanForIdentifier(
   return null;
 }
 
+const KELVIQ_CALL_TIMEOUT_MS = 7_000;
+
+/**
+ * Per-call timeout that never runs past the shared checkout deadline. The checkout makes up to
+ * three Kelviq calls, and before this each one got its own full timeout, so together they could
+ * outlast the route budget.
+ */
+export function kelviqCallTimeoutMs(deadlineAt: number | undefined, now: number = Date.now()): number {
+  if (deadlineAt === undefined) return KELVIQ_CALL_TIMEOUT_MS;
+  const left = deadlineAt - now;
+  if (left <= 0) throw new Error(DEADLINE_MESSAGE);
+  return Math.min(KELVIQ_CALL_TIMEOUT_MS, left);
+}
+
 async function kelviqFetch(
   env: KelviqEnv,
   apiKey: string,
   method: "GET" | "POST",
   path: string,
   body: unknown,
-  fetchFn: typeof fetch
+  fetchFn: typeof fetch,
+  deadlineAt?: number
 ): Promise<Response> {
-  return fetchFn(`${kelviqBaseUrl(env)}/api/v1${path}`, {
-    method,
-    headers: {
-      Accept: "application/json",
-      Authorization: `Bearer ${apiKey}`,
-      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
-    },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-    // Short per-call timeout. Checkout makes up to three calls and must answer inside the route budget.
-    signal: AbortSignal.timeout(7_000),
-    redirect: "error",
-  });
+  try {
+    return await fetchFn(`${kelviqBaseUrl(env)}/api/v1${path}`, {
+      method,
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${apiKey}`,
+        ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(kelviqCallTimeoutMs(deadlineAt)),
+      redirect: "error",
+    });
+  } catch (err) {
+    // A timeout is a slow provider, not an outage. Report it as the deadline so the route answers "slow".
+    const name = err instanceof Error ? err.name : "";
+    if (name === "TimeoutError" || name === "AbortError") throw new Error(DEADLINE_MESSAGE);
+    throw err;
+  }
 }
 
 /**
@@ -63,14 +85,14 @@ async function kelviqFetch(
  * recommend. Existing customers are left as they are. Never throws on "already exists".
  */
 export async function ensureKelviqCustomer(
-  input: { uid: string; email: string },
+  input: { uid: string; email: string; deadlineAt?: number },
   env: KelviqEnv = process.env,
   fetchFn: typeof fetch = fetch
 ): Promise<void> {
   const apiKey = env.KELVIQ_SERVER_API_KEY;
   if (!apiKey) throw new Error("Kelviq is not configured.");
   const id = encodeURIComponent(input.uid);
-  const found = await kelviqFetch(env, apiKey, "GET", `/customers/${id}/`, undefined, fetchFn);
+  const found = await kelviqFetch(env, apiKey, "GET", `/customers/${id}/`, undefined, fetchFn, input.deadlineAt);
   if (found.ok) return;
   if (found.status !== 404) throw new Error(`Kelviq customer lookup failed with HTTP ${found.status}.`);
 
@@ -80,7 +102,8 @@ export async function ensureKelviqCustomer(
     "POST",
     "/customers/",
     { customer_id: input.uid, email: input.email },
-    fetchFn
+    fetchFn,
+    input.deadlineAt
   );
   // 409 means another request created it first, which is fine.
   if (!created.ok && created.status !== 409) {
@@ -94,6 +117,8 @@ export interface KelviqCheckoutInput {
   uid: string;
   email: string;
   siteUrl: string;
+  /** Epoch ms after which no more Kelviq calls may start or finish. Omit outside the checkout route. */
+  deadlineAt?: number;
 }
 
 /**
@@ -119,7 +144,7 @@ export async function createKelviqCheckout(
     metadata: { uid: input.uid, plan: input.plan, source: "audityxe" },
   };
 
-  const res = await kelviqFetch(env, apiKey, "POST", "/checkout/", body, fetchFn);
+  const res = await kelviqFetch(env, apiKey, "POST", "/checkout/", body, fetchFn, input.deadlineAt);
   if (!res.ok) throw new Error(`Kelviq checkout creation failed with HTTP ${res.status}.`);
   const data = (await res.json()) as { checkoutUrl?: unknown; checkout_url?: unknown };
   const url =

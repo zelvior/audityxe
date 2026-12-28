@@ -6,6 +6,7 @@ import {
   kelviqConfigError,
   createKelviqCheckout,
   ensureKelviqCustomer,
+  kelviqCallTimeoutMs,
   paidPlanForIdentifier,
   kelviqBaseUrl,
   KelviqEnv,
@@ -139,6 +140,35 @@ assert.equal(resolveKelviqSettings({ standardPlanId: "<script>" }).standardPlanI
   const failing = (async () => new Response("nope", { status: 500 })) as typeof fetch;
   await assert.rejects(
     createKelviqCheckout({ plan: "pro", planIdentifier: "pro-plan", uid: "u", email: "e@x.co", siteUrl: "x" }, env, failing)
+  );
+
+  // --- shared checkout budget ---
+  const now = Date.now();
+  assert.equal(kelviqCallTimeoutMs(undefined), 7000, "no deadline: default per-call timeout");
+  assert.equal(kelviqCallTimeoutMs(now + 60_000, now), 7000, "plenty of budget: full per-call timeout");
+  assert.equal(kelviqCallTimeoutMs(now + 3_000, now), 3000, "per-call timeout shrinks to the remaining budget");
+  assert.throws(() => kelviqCallTimeoutMs(now - 1, now), /checkout deadline exceeded/, "spent budget stops the call");
+
+  let touched = false;
+  const spent = (async () => {
+    touched = true;
+    return new Response("{}", { status: 200 });
+  }) as typeof fetch;
+  await assert.rejects(
+    ensureKelviqCustomer({ uid: "u", email: "e@x.co", deadlineAt: Date.now() - 1 }, env, spent),
+    /checkout deadline exceeded/,
+    "an exhausted budget never starts a Kelviq call"
+  );
+  assert.equal(touched, false, "no network call once the budget is spent");
+
+  // A Kelviq timeout is reported as the deadline (a 504 "slow"), not a generic outage.
+  const timingOut = (async () => {
+    throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
+  }) as typeof fetch;
+  await assert.rejects(
+    createKelviqCheckout({ plan: "pro", planIdentifier: "pro-plan", uid: "u", email: "e@x.co", siteUrl: "x" }, env, timingOut),
+    /checkout deadline exceeded/,
+    "a Kelviq timeout maps to the deadline message"
   );
 
   console.log("kelviq tests passed");
